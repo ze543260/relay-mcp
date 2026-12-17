@@ -196,7 +196,16 @@ export async function alternarMicrofone(): Promise<void> {
 export async function alternarTela(): Promise<void> {
   if (!sala) return;
   try {
-    await sala.localParticipant.setScreenShareEnabled(!sala.localParticipant.isScreenShareEnabled, { audio: true });
+    const { AudioPresets } = await import("livekit-client");
+    // O áudio da tela costuma ser música ou vídeo: estéreo a 128 kbps, sem o tratamento de voz do
+    // microfone (eco, ruído, ganho) e sem DTX, que cortaria trechos baixos.
+    await sala.localParticipant.setScreenShareEnabled(
+      !sala.localParticipant.isScreenShareEnabled,
+      {
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: 2 },
+      },
+      { audioPreset: AudioPresets.musicHighQuality, forceStereo: true, dtx: false, red: false },
+    );
   } catch (e) {
     // Cancelar o seletor de tela do navegador não é erro.
     if (!(e instanceof DOMException && e.name === "NotAllowedError")) avisar("erro", t.erros.conexao);
