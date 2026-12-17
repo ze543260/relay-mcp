@@ -1,8 +1,12 @@
 import { useNavigate } from "@tanstack/react-router";
-import { Maximize2Icon, MicIcon, MicOffIcon, MonitorOffIcon, MonitorUpIcon, PhoneIcon, PhoneOffIcon, Volume2Icon } from "lucide-react";
+import { ChevronDownIcon, Maximize2Icon, MicIcon, MicOffIcon, MonitorOffIcon, MonitorUpIcon, PhoneIcon, PhoneOffIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { FotoPerfil } from "@/features/perfil/FotoPerfil";
 import { corDe, ehIa, siglaDe } from "@/shared/lib/formato";
@@ -11,6 +15,7 @@ import {
   alternarMicrofone, alternarTela, entrarNaChamada, liberarSom, podeCompartilharTela, sairDaChamada, useEstadoChamada,
   type PessoaNaChamada, type TelaCompartilhada,
 } from "./estado";
+import { definirQualidadeTela, ehQualidadeTela, QUALIDADES_TELA, useQualidadeTela } from "./qualidade";
 import { textosChamada as t } from "./textos";
 
 /** Botão do topo da sala: entra (ou começa) a chamada desta sala. Some onde o serviço de chamadas não existe. */
@@ -51,7 +56,8 @@ function Pessoa({ p }: { p: PessoaNaChamada }) {
   );
 }
 
-function Tela({ tela }: { tela: TelaCompartilhada }) {
+function Tela({ tela, minha }: { tela: TelaCompartilhada; minha: boolean }) {
+  const rotulo = minha ? t.suaTela : t.telaDe(tela.nome);
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -60,15 +66,48 @@ function Tela({ tela }: { tela: TelaCompartilhada }) {
     return () => { tela.trilha.detach(el); };
   }, [tela.trilha]);
   return (
-    <figure className="group/tela relative min-w-0 flex-1 overflow-hidden rounded-lg border bg-black">
-      <video ref={ref} autoPlay playsInline muted className="max-h-[55vh] w-full object-contain" aria-label={t.telaDe(tela.nome)} />
-      <figcaption className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-xs text-white">{t.telaDe(tela.nome)}</figcaption>
+    <figure className={cn("group/tela relative min-w-0 overflow-hidden rounded-lg border bg-black", minha ? "md:max-w-xs md:flex-none" : "flex-1")}>
+      <video ref={ref} autoPlay playsInline muted className="max-h-[55vh] w-full object-contain" aria-label={rotulo} />
+      <figcaption className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-xs text-white">{rotulo}</figcaption>
       <Button variant="secondary" size="icon" aria-label={t.telaCheia} title={t.telaCheia}
         className="absolute top-2 right-2 size-8 opacity-0 transition-opacity group-hover/tela:opacity-100 focus-visible:opacity-100"
         onClick={() => void ref.current?.requestFullscreen?.()}>
         <Maximize2Icon />
       </Button>
     </figure>
+  );
+}
+
+/** Escolhe a qualidade do próximo compartilhamento de tela (lembrada no navegador). */
+function SeletorQualidade({ compartilhando }: { compartilhando: boolean }) {
+  const qualidade = useQualidadeTela();
+  const atual = t.qualidades[qualidade];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={
+        <Button variant="ghost" size="icon" className="-ml-1 h-11 w-6 md:h-8 md:w-5"
+          aria-label={`${t.qualidadeTela}: ${atual.detalhe}`} title={`${t.qualidadeTela}: ${atual.detalhe}`} />
+      }>
+        <ChevronDownIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-64">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t.qualidadeTela}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={qualidade} onValueChange={(v) => { if (ehQualidadeTela(v)) definirQualidadeTela(v); }}>
+            {QUALIDADES_TELA.map((q) => (
+              <DropdownMenuRadioItem key={q} value={q} closeOnClick>
+                <span className="flex-1 whitespace-nowrap">{t.qualidades[q].nome}</span>
+                <span className="pr-4 text-xs whitespace-nowrap text-muted-foreground tabular-nums">{t.qualidades[q].detalhe}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <p className="px-2 py-1.5 text-xs text-muted-foreground">
+          {compartilhando ? t.qualidadeTelaProxima : t.qualidadeAviso}
+        </p>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -79,7 +118,9 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
   if (ch.fase === "ociosa" || !ch.sala) return null;
   const sala = ch.sala;
   const status = ch.fase === "conectando" ? t.conectando : ch.fase === "reconectando" ? t.reconectando : t.pessoas(ch.pessoas.length);
-  const outrasTelas = ch.telas.filter((x) => !ch.pessoas.find((p) => p.identidade === x.identidade)?.eu);
+  const eu = ch.pessoas.find((p) => p.eu)?.identidade;
+  // As dos outros primeiro e grandes; a sua por último, em miniatura, para conferir o que está indo.
+  const telas = [...ch.telas].sort((a, b) => Number(a.identidade === eu) - Number(b.identidade === eu));
 
   return (
     <section aria-label={t.regiao} className="border-b bg-primary/8 px-4 py-2 md:px-6">
@@ -115,15 +156,16 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
               {ch.compartilhando ? <MonitorOffIcon /> : <MonitorUpIcon />}
             </Button>
           )}
+          {podeCompartilharTela() && <SeletorQualidade compartilhando={ch.compartilhando} />}
           <Button variant="destructive" size="icon" className="size-11 md:size-8" aria-label={t.sair} title={t.sair}
             onClick={() => void sairDaChamada()}>
             <PhoneOffIcon />
           </Button>
         </div>
       </div>
-      {outrasTelas.length > 0 && (
+      {telas.length > 0 && (
         <div className="mt-2 flex flex-col gap-2 md:flex-row">
-          {outrasTelas.map((x) => <Tela key={x.identidade} tela={x} />)}
+          {telas.map((x) => <Tela key={x.identidade} tela={x} minha={x.identidade === eu} />)}
         </div>
       )}
     </section>

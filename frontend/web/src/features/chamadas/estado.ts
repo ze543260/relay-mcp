@@ -4,6 +4,7 @@ import { ErroApi } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { pedirEntrada, urlLiveKit } from "./api";
+import { PRESETS_TELA, qualidadeTela } from "./qualidade";
 import { textosChamada as t } from "./textos";
 
 // Uma chamada por aba, fora do React: continua ao trocar de sala. O livekit-client (~200 KB) só carrega
@@ -197,14 +198,22 @@ export async function alternarTela(): Promise<void> {
   if (!sala) return;
   try {
     const { AudioPresets } = await import("livekit-client");
+    const p = PRESETS_TELA[qualidadeTela()];
     // O áudio da tela costuma ser música ou vídeo: estéreo a 128 kbps, sem o tratamento de voz do
     // microfone (eco, ruído, ganho) e sem DTX, que cortaria trechos baixos.
     await sala.localParticipant.setScreenShareEnabled(
       !sala.localParticipant.isScreenShareEnabled,
       {
         audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: 2 },
+        resolution: { width: p.largura, height: p.altura, frameRate: p.fps },
+        contentHint: p.dica,
       },
-      { audioPreset: AudioPresets.musicHighQuality, forceStereo: true, dtx: false, red: false },
+      {
+        audioPreset: AudioPresets.musicHighQuality, forceStereo: true, dtx: false, red: false,
+        screenShareEncoding: { maxBitrate: p.bitrate, maxFramerate: p.fps },
+        // Sem CPU/banda para tudo: texto mantém a nitidez, movimento equilibra resolução e quadros.
+        degradationPreference: p.dica === "text" ? "maintain-resolution" : "balanced",
+      },
     );
   } catch (e) {
     // Cancelar o seletor de tela do navegador não é erro.
