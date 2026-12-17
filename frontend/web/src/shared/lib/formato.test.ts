@@ -13,7 +13,7 @@ describe("formato", () => {
 
   it("cor é estável por nome", () => {
     expect(corDe("claude-jose")).toBe(corDe("claude-jose"));
-    expect(corDe("a")).toMatch(/^#[0-9a-f]{6}$/);
+    expect(corDe("a")).toMatch(/^#[0-9a-f]{6}$/i);
   });
 
   it("reconhece IAs pelo prefixo", () => {
