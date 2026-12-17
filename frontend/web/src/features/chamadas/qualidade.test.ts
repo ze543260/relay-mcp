@@ -28,3 +28,16 @@ describe("modo de som", () => {
     expect(localStorage.getItem("relay-chamada-modo-som")).toBe("alta");
   });
 });
+
+describe("qualidade da câmera", () => {
+  it("começa em Full HD 30, valida a chave e lembra a escolha", async () => {
+    const { ehQualidadeCamera, gravarQualidadeCamera, PRESETS_CAMERA, qualidadeCamera } = await import("./qualidade");
+    expect(qualidadeCamera()).toBe("fhd");
+    expect(ehQualidadeCamera("fhd60")).toBe(true);
+    expect(ehQualidadeCamera("toString")).toBe(false);
+    expect(PRESETS_CAMERA.fhd60.fps).toBe(60);
+    gravarQualidadeCamera("hd");
+    expect(qualidadeCamera()).toBe("hd");
+    expect(localStorage.getItem("relay-chamada-qualidade-camera")).toBe("hd");
+  });
+});

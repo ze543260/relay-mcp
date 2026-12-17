@@ -1,11 +1,14 @@
 import { useSyncExternalStore } from "react";
-import type { AudioCaptureOptions, Participant, RemoteTrack, Room, TrackPublishOptions, VideoTrack } from "livekit-client";
+import type { AudioCaptureOptions, Participant, RemoteParticipant, RemoteTrack, Room, TrackPublishOptions, VideoTrack } from "livekit-client";
 import { ErroApi } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { pedirEntrada, urlLiveKit } from "./api";
-import { gravarModoSom, type ModoSom, modoSom, PRESETS_TELA, qualidadeTela } from "./qualidade";
+import {
+  gravarModoSom, gravarQualidadeCamera, type ModoSom, modoSom, PRESETS_CAMERA, PRESETS_TELA, type QualidadeCamera, qualidadeCamera, qualidadeTela,
+} from "./qualidade";
 import { textosChamada as t } from "./textos";
+import { gravarVolume, type VolumePessoa, volumeDe, volumeVoz } from "./volumes";
 
 // Uma chamada por aba, fora do React: continua ao trocar de sala. O livekit-client (~200 KB) só carrega
 // no primeiro "entrar".
@@ -20,6 +23,8 @@ export interface PessoaNaChamada {
   microfone: boolean;
   camera: boolean;
   tela: boolean;
+  /** Compartilhando a tela com áudio. */
+  somTela: boolean;
 }
 
 export interface TelaCompartilhada {
@@ -68,10 +73,10 @@ export function useEstadoChamada(): EstadoChamada {
 export const podeCompartilharTela = (): boolean =>
   typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
 
-function pessoa(p: Participant, eu: boolean): PessoaNaChamada {
+function pessoa(p: Participant, eu: boolean, somTela: boolean): PessoaNaChamada {
   return {
     identidade: p.identity, nome: p.name || p.identity, eu,
-    falando: p.isSpeaking, microfone: p.isMicrophoneEnabled, camera: p.isCameraEnabled, tela: p.isScreenShareEnabled,
+    falando: p.isSpeaking, microfone: p.isMicrophoneEnabled, camera: p.isCameraEnabled, tela: p.isScreenShareEnabled, somTela,
   };
 }
 
@@ -89,7 +94,7 @@ async function sincronizar(r: Room): Promise<void> {
     if (cam?.videoTrack && !cam.isMuted) cameras.push({ identidade: p.identity, nome, trilha: cam.videoTrack });
   }
   definir({
-    pessoas: todos.map(([p, eu]) => pessoa(p, eu)),
+    pessoas: todos.map(([p, eu]) => pessoa(p, eu, !!p.getTrackPublication(Track.Source.ScreenShareAudio))),
     microfone: r.localParticipant.isMicrophoneEnabled,
     compartilhando: r.localParticipant.isScreenShareEnabled,
     camera: r.localParticipant.isCameraEnabled,
@@ -97,6 +102,20 @@ async function sincronizar(r: Room): Promise<void> {
     cameras,
     somBloqueado: !r.canPlaybackAudio,
   });
+}
+
+/** Aplica o volume escolhido; a lib guarda e reaplica quando a trilha (re)chega. */
+async function aplicarVolume(p: RemoteParticipant, v: VolumePessoa = volumeDe(p.identity)): Promise<void> {
+  const { Track } = await import("livekit-client");
+  p.setVolume(volumeVoz(v), Track.Source.Microphone);
+  p.setVolume(v.tela, Track.Source.ScreenShareAudio);
+}
+
+/** Volume de um participante só para mim (voz, mudo, áudio da tela); lembrado entre chamadas. */
+export function definirVolume(identidade: string, parcial: Partial<VolumePessoa>): void {
+  const v = gravarVolume(identidade, parcial);
+  const p = sala?.remoteParticipants.get(identidade);
+  if (p) void aplicarVolume(p, v);
 }
 
 function tocar(trilha: RemoteTrack, sid: string): void {
@@ -166,7 +185,7 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
     sala = r;
     const atual = r;
     const sync = () => void sincronizar(atual);
-    r.on(RoomEvent.ParticipantConnected, sync)
+    r.on(RoomEvent.ParticipantConnected, (p) => { void aplicarVolume(p); sync(); })
       .on(RoomEvent.ParticipantDisconnected, sync)
       .on(RoomEvent.ActiveSpeakersChanged, sync)
       .on(RoomEvent.TrackMuted, sync)
@@ -188,6 +207,7 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
     await r.connect(urlLiveKit(entrada.url), entrada.token);
     if (minha !== geracao) { void r.disconnect(); return; }
     definir({ fase: "conectada" });
+    await Promise.all([...r.remoteParticipants.values()].map((p) => aplicarVolume(p)));
     await sincronizar(r);
     try {
       await ligarMicrofone(r);
@@ -244,22 +264,44 @@ export async function definirModoSom(m: ModoSom): Promise<void> {
   if (sala) await sincronizar(sala);
 }
 
+async function ligarCamera(r: Room): Promise<void> {
+  const p = PRESETS_CAMERA[qualidadeCamera()];
+  // Camada cheia na qualidade escolhida; o simulcast manda também camadas menores para as miniaturas.
+  await r.localParticipant.setCameraEnabled(true,
+    { resolution: { width: p.largura, height: p.altura, frameRate: p.fps } },
+    { videoEncoding: { maxBitrate: p.bitrate, maxFramerate: p.fps }, simulcast: true });
+}
+
+function erroCamera(e: unknown): string {
+  const semAcesso = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "NotFoundError");
+  return semAcesso ? t.erros.camera : t.erros.conexao;
+}
+
 export async function alternarCamera(): Promise<void> {
   if (!sala) return;
   const r = sala;
   try {
-    if (r.localParticipant.isCameraEnabled) {
-      await r.localParticipant.setCameraEnabled(false);
-    } else {
-      const { VideoPresets } = await import("livekit-client");
-      // 1080p30 na camada cheia; o simulcast manda também camadas menores para as miniaturas.
-      await r.localParticipant.setCameraEnabled(true,
-        { resolution: VideoPresets.h1080.resolution },
-        { videoEncoding: VideoPresets.h1080.encoding, simulcast: true });
-    }
+    if (r.localParticipant.isCameraEnabled) await r.localParticipant.setCameraEnabled(false);
+    else await ligarCamera(r);
   } catch (e) {
-    const semAcesso = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "NotFoundError");
-    avisar("erro", semAcesso ? t.erros.camera : t.erros.conexao);
+    avisar("erro", erroCamera(e));
+  }
+  if (sala) await sincronizar(sala);
+}
+
+/** Troca a qualidade da câmera; com ela ligada, republica na hora com a captura nova. */
+export async function definirQualidadeCamera(q: QualidadeCamera): Promise<void> {
+  gravarQualidadeCamera(q);
+  const r = sala;
+  if (!r) return;
+  const { Track } = await import("livekit-client");
+  const pub = r.localParticipant.getTrackPublication(Track.Source.Camera);
+  if (!pub?.track || !r.localParticipant.isCameraEnabled) return;
+  try {
+    await r.localParticipant.unpublishTrack(pub.track);
+    if (r === sala) await ligarCamera(r);
+  } catch (e) {
+    avisar("erro", erroCamera(e));
   }
   if (sala) await sincronizar(sala);
 }
