@@ -29,11 +29,15 @@ jobs:
       - run: npm run build
   api:
     runs-on: ubuntu-latest
-    if: hashFiles('api/Cargo.toml') != ''
-    defaults: { run: { working-directory: api } }
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - id: tem
+        run: echo "api=$([ -f api/Cargo.toml ] && echo sim || echo nao)" >> "$GITHUB_OUTPUT"
+      - if: steps.tem.outputs.api == 'sim'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.tem.outputs.api == 'sim'
+        uses: Swatinem/rust-cache@v2
         with: { workspaces: api }
-      - run: cargo check --locked
+      - if: steps.tem.outputs.api == 'sim'
+        working-directory: api
+        run: cargo check --locked
