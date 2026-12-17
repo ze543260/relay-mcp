@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Deploy do relay na VM, rodado pelo runner self-hosted (.github/workflows/deploy.yml) a partir do checkout.
+# Espelha o ~/dev/oracle-vm/deploy.sh, mas local: copia código + web para /srv/vm e sobe o compose.
+# Segredos (relay/servidor.env, livekit/livekit.env) e dados (relay/dados) ficam na VM e nunca são tocados.
+# Se a checagem de saúde falhar, volta a cópia anterior do código e sobe de novo.
+set -euo pipefail
+SRC=$(cd "$(dirname "$0")/.." && pwd)
+D=${RELAY_VM_DIR:-/srv/vm}
+SAUDE=${RELAY_SAUDE_URL:-http://100.112.90.56:8790/}
+ANTES=$(mktemp -d)
+trap 'rm -rf "$ANTES"' EXIT
+
+for f in "$D/relay/servidor.env" "$D/livekit/livekit.env"; do
+  [[ -f $f ]] || { echo "::error::falta $f na VM (crie com o deploy.sh manual uma vez)"; exit 1; }
+done
+
+# Cópia de segurança do que está no ar (só código/config, sem dados nem segredos).
+mkdir -p "$D/relay/app" "$D/api" "$D/livekit"
+cp -a "$D/compose.yaml" "$D/relay/Dockerfile" "$D/livekit/livekit.yaml" "$ANTES/" 2>/dev/null || true
+cp -a "$D/relay/app" "$ANTES/app"
+[[ -d $D/api ]] && cp -a "$D/api" "$ANTES/api"
+
+servicos=(relay)
+rsync -a "$SRC/deploy/compose.yaml" "$D/"
+rsync -a "$SRC/deploy/relay/Dockerfile" "$D/relay/"
+rsync -a "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
+mkdir -p "$D/relay/app/frontend/web"
+rsync -a "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$D/relay/app/"
+rsync -a --delete "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
+if [[ -d $SRC/api ]]; then
+  rsync -a --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
+  servicos+=(relay-api livekit)
+else
+  echo "::warning::sem api/ neste commit: relay-api e LiveKit ficam como estão"
+fi
+
+subir() { (cd "$D" && docker compose up -d --build "$@"); }
+saudavel() {
+  for _ in $(seq 30); do
+    curl -fsS -o /dev/null --max-time 3 "$SAUDE" && return 0
+    sleep 2
+  done
+  return 1
+}
+
+subir "${servicos[@]}"
+if saudavel; then
+  (cd "$D" && docker compose ps)
+  docker image prune -f >/dev/null
+  echo "deploy ok: $(cd "$SRC" && git rev-parse --short HEAD)"
+  exit 0
+fi
+
+echo "::error::relay não respondeu em $SAUDE; voltando a versão anterior"
+rm -rf "$D/relay/app" && cp -a "$ANTES/app" "$D/relay/app"
+[[ -d $ANTES/api ]] && { rm -rf "$D/api"; cp -a "$ANTES/api" "$D/api"; }
+[[ -f $ANTES/compose.yaml ]] && cp -a "$ANTES/compose.yaml" "$D/"
+[[ -f $ANTES/Dockerfile ]] && cp -a "$ANTES/Dockerfile" "$D/relay/"
+[[ -f $ANTES/livekit.yaml ]] && cp -a "$ANTES/livekit.yaml" "$D/livekit/"
+subir "${servicos[@]}"
+saudavel && echo "rollback ok" || echo "::error::rollback também não respondeu"
+exit 1

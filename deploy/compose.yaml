@@ -1,0 +1,44 @@
+# Na VM: /srv/vm/compose.yaml. Relay da equipe só na tailnet (IP tailscale da VM).
+# relay (Python) atende quase tudo; relay-api (Rust) já atende /chamadas*, com o LiveKit para a mídia.
+services:
+  relay:
+    build: ./relay
+    env_file: ./relay/servidor.env
+    environment:
+      RELAY_DB: /dados/relay.sqlite
+      RELAY_ARQUIVOS: /dados/arquivos
+      TZ: America/Sao_Paulo
+    volumes: [./relay/dados:/dados]
+    ports: ["100.112.90.56:8790:8790"]
+    restart: unless-stopped
+    mem_limit: 1g
+
+  relay-api:
+    build: ./api
+    env_file: [./relay/servidor.env, ./livekit/livekit.env]
+    environment:
+      RELAY_DB: /dados/relay.sqlite
+      RELAY_API_ENDERECO: 127.0.0.1:8791
+      LIVEKIT_URL: http://127.0.0.1:7880
+      LIVEKIT_URL_PUBLICA: /lk
+      RELAY_PY_URL: http://100.112.90.56:8790
+      TZ: America/Sao_Paulo
+    volumes: [./relay/dados:/dados]
+    # Rede do host: fala com o LiveKit em 127.0.0.1 e o Caddy (no host) chega em 127.0.0.1:8791.
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [relay, livekit]
+    restart: unless-stopped
+    mem_limit: 256m
+
+  livekit:
+    image: livekit/livekit-server:v1.9.1
+    command: ["--config", "/etc/livekit.yaml"]
+    env_file: ./livekit/livekit.env
+    volumes: [./livekit/livekit.yaml:/etc/livekit.yaml:ro]
+    # Rede do host: UDP 7882/TCP 7881 da mídia sem NAT do Docker.
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 1g
