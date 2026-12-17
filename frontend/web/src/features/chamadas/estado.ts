@@ -130,7 +130,9 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
     r = new lk.Room({
       adaptiveStream: true,
       dynacast: true,
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      // voiceIsolation (ligado por padrão na lib) é o filtro agressivo que corta começo/fim de palavra e voz
+      // baixa; a supressão de ruído comum do navegador basta.
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: false },
     });
     sala = r;
     const atual = r;
@@ -196,30 +198,58 @@ export async function alternarMicrofone(): Promise<void> {
 
 export async function alternarTela(): Promise<void> {
   if (!sala) return;
+  const r = sala;
   try {
-    const { AudioPresets } = await import("livekit-client");
-    const p = PRESETS_TELA[qualidadeTela()];
-    // O áudio da tela costuma ser música ou vídeo: estéreo a 128 kbps, sem o tratamento de voz do
-    // microfone (eco, ruído, ganho) e sem DTX, que cortaria trechos baixos.
-    await sala.localParticipant.setScreenShareEnabled(
-      !sala.localParticipant.isScreenShareEnabled,
-      {
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: 2 },
-        resolution: { width: p.largura, height: p.altura, frameRate: p.fps },
-        contentHint: p.dica,
-      },
-      {
-        audioPreset: AudioPresets.musicHighQuality, forceStereo: true, dtx: false, red: false,
-        screenShareEncoding: { maxBitrate: p.bitrate, maxFramerate: p.fps },
-        // Sem CPU/banda para tudo: texto mantém a nitidez, movimento equilibra resolução e quadros.
-        degradationPreference: p.dica === "text" ? "maintain-resolution" : "balanced",
-      },
-    );
+    if (r.localParticipant.isScreenShareEnabled) {
+      await r.localParticipant.setScreenShareEnabled(false);
+    } else {
+      await compartilharTela(r);
+    }
   } catch (e) {
     // Cancelar o seletor de tela do navegador não é erro.
     if (!(e instanceof DOMException && e.name === "NotAllowedError")) avisar("erro", t.erros.conexao);
   }
   if (sala) await sincronizar(sala);
+}
+
+/**
+ * Captura a tela por conta própria (e não pelo setScreenShareEnabled) para usar a qualidade como
+ * teto: a lib pede a resolução como "ideal" e o Chrome amplia uma tela 1080p para 4K, o que só gasta
+ * CPU. Aqui a tela vai no tamanho real, até o limite escolhido.
+ */
+async function compartilharTela(r: Room): Promise<void> {
+  const { AudioPresets, Track } = await import("livekit-client");
+  const p = PRESETS_TELA[qualidadeTela()];
+  const midia = await navigator.mediaDevices.getDisplayMedia({
+    video: { width: { max: p.largura }, height: { max: p.altura }, frameRate: { ideal: p.fps, max: p.fps } },
+    // O áudio da tela costuma ser música ou vídeo: sem o tratamento de voz do microfone.
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 },
+  });
+  const [video] = midia.getVideoTracks();
+  const [audio] = midia.getAudioTracks();
+  if (!video || r !== sala) {
+    midia.getTracks().forEach((x) => x.stop());
+    return;
+  }
+  video.contentHint = p.dica;
+  try {
+    await r.localParticipant.publishTrack(video, {
+      source: Track.Source.ScreenShare,
+      screenShareEncoding: { maxBitrate: p.bitrate, maxFramerate: p.fps },
+      // Sem CPU/banda para tudo: texto mantém a nitidez, movimento equilibra resolução e quadros.
+      degradationPreference: p.dica === "text" ? "maintain-resolution" : "balanced",
+    });
+    if (audio) {
+      // Estéreo a 128 kbps e sem DTX, que cortaria trechos baixos.
+      await r.localParticipant.publishTrack(audio, {
+        source: Track.Source.ScreenShareAudio,
+        audioPreset: AudioPresets.musicHighQuality, forceStereo: true, dtx: false, red: false,
+      });
+    }
+  } catch (e) {
+    midia.getTracks().forEach((x) => x.stop());
+    throw e;
+  }
 }
 
 export async function liberarSom(): Promise<void> {
