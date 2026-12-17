@@ -1,0 +1,43 @@
+# CI em runner do GitHub (nunca no self-hosted: o repo é público e PR de fork não pode rodar na VM).
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m py_compile relay_server.py relay_fluxos.py relay_mcp.py
+      - run: python -m unittest discover -s tests -p 'test_*.py' -v
+  web:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend/web } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/web/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: tem
+        run: echo "api=$([ -f api/Cargo.toml ] && echo sim || echo nao)" >> "$GITHUB_OUTPUT"
+      - if: steps.tem.outputs.api == 'sim'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.tem.outputs.api == 'sim'
+        uses: Swatinem/rust-cache@v2
+        with: { workspaces: api }
+      - if: steps.tem.outputs.api == 'sim'
+        working-directory: api
+        run: cargo check --locked

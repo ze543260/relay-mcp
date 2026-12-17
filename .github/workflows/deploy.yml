@@ -1,0 +1,27 @@
+# Deploy na VM Oracle pelo runner self-hosted (label relay-vm). Só em push na main ou disparo manual
+# de quem tem escrita no repo — nunca em pull_request, para código de fork não rodar na VM.
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-vm
+  cancel-in-progress: false
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  deploy:
+    needs: ci
+    if: github.repository == 'ze543260/relay-mcp' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, relay-vm]
+    environment: producao
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build do web
+        working-directory: frontend/web
+        run: npm ci --no-audit --no-fund && npm run build
+      - name: Deploy
+        run: deploy/vm.sh
