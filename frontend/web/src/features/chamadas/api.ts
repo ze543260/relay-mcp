@@ -1,0 +1,50 @@
+import { useQuery } from "@tanstack/react-query";
+import { api, ErroApi } from "@/shared/api/cliente";
+
+// Servidas pelo relay-api (Rust). Onde ele não existe (só o Python), /chamadas responde 404 "rota" e a UI some.
+
+export interface ParticipanteChamada {
+  nome: string;
+  /** Segundos desde a época. */
+  desde: number;
+  microfone_aberto: boolean;
+  compartilhando_tela: boolean;
+}
+
+export interface Chamada {
+  sala: string;
+  ativa: boolean;
+  participantes: ParticipanteChamada[];
+}
+
+export interface Entrada {
+  /** Absoluta (wss://…) ou relativa ao relay (/lk). */
+  url: string;
+  token: string;
+  sala: string;
+  identidade: string;
+  nome_exibicao: string;
+}
+
+const caminho = (sala: string) => `/chamadas/${encodeURIComponent(sala)}`;
+
+export const semServicoDeChamadas = (e: unknown): boolean => e instanceof ErroApi && e.status === 404 && e.codigo === "rota";
+
+export function useChamada(sala: string) {
+  return useQuery({
+    queryKey: ["chamada", sala],
+    queryFn: ({ signal }) => api<Chamada>(caminho(sala), { sinal: signal }),
+    // Quem está na chamada muda devagar; o aviso de início chega pela conversa (SSE).
+    refetchInterval: (q) => (semServicoDeChamadas(q.state.error) ? false : 10_000),
+    staleTime: 5_000,
+    retry: (n, e) => !semServicoDeChamadas(e) && n < 2,
+  });
+}
+
+export const pedirEntrada = (sala: string) => api<Entrada>(`${caminho(sala)}/entrar`, { metodo: "POST", corpo: {} });
+
+/** URL do LiveKit para o cliente: relativa vira ws(s):// no mesmo host do relay. */
+export function urlLiveKit(url: string, local: Pick<Location, "protocol" | "host"> = window.location): string {
+  if (/^wss?:\/\//.test(url)) return url;
+  return `${local.protocol === "https:" ? "wss:" : "ws:"}//${local.host}${url.startsWith("/") ? url : `/${url}`}`;
+}
