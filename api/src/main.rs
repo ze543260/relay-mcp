@@ -1,0 +1,115 @@
+//! relay-api: o pedaço do relay que já roda em Rust.
+//!
+//! Convive com o relay_server.py: o proxy (Caddy na VPS, Vite em dev) manda para cá só as rotas já migradas
+//! (hoje: `/chamadas*`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
+//! cookie valem igual nos dois. Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
+
+mod auth;
+mod chamadas;
+mod erro;
+mod livekit;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::json;
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::timeout::TimeoutLayer;
+
+use crate::erro::ErroHttp;
+
+pub struct Estado {
+    pub db: PathBuf,
+    pub token_mestre: String,
+    pub livekit: livekit::LiveKit,
+    pub livekit_publica: String,
+    /// relay_server.py, para mensagens de sistema na sala (ele é quem notifica o SSE).
+    pub relay_py: Option<String>,
+    /// Chamadas em andamento (para avisar início e fim uma vez só). Some num restart: no pior caso, repete um aviso.
+    pub chamadas: Mutex<HashMap<String, chamadas::EmCurso>>,
+    http: reqwest::Client,
+}
+
+impl Estado {
+    pub async fn avisar_sala(&self, sala: &str, texto: &str) {
+        let Some(base) = &self.relay_py else { return };
+        let corpo = json!({ "sala": sala, "de": "relay", "texto": texto });
+        let r = self.http.post(format!("{base}/mensagens")).bearer_auth(&self.token_mestre).json(&corpo).send().await;
+        match r {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => tracing::warn!("aviso na sala {sala}: relay respondeu {}", r.status()),
+            Err(e) => tracing::warn!("aviso na sala {sala}: {e}"),
+        }
+    }
+}
+
+fn env(nome: &str, padrao: &str) -> String {
+    std::env::var(nome).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| padrao.to_owned())
+}
+
+fn obrigatoria(nome: &str) -> String {
+    std::env::var(nome).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
+        eprintln!("defina {nome}");
+        std::process::exit(2)
+    })
+}
+
+pub fn rotas(estado: Arc<Estado>) -> Router {
+    Router::new()
+        .route("/chamadas/saude", get(|| async { Json(json!({ "ok": true, "servico": "relay-api", "versao": env!("CARGO_PKG_VERSION") })) }))
+        .route("/chamadas", get(chamadas::listar))
+        .route("/chamadas/{sala}", get(chamadas::ver))
+        .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
+        .route("/chamadas/webhook", post(chamadas::webhook))
+        .fallback(|m: axum::http::Method, u: axum::http::Uri| async move {
+            ErroHttp::novo(axum::http::StatusCode::NOT_FOUND, "rota", format!("Rota {m} {} não existe.", u.path()))
+        })
+        .layer(RequestBodyLimitLayer::new(16 * 1024))
+        .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(15)))
+        .with_state(estado)
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "relay_api=info".into()))
+        .init();
+
+    let token_mestre = env("RELAY_TOKEN", "");
+    let endereco: SocketAddr = env("RELAY_API_ENDERECO", "127.0.0.1:8791").parse().expect("RELAY_API_ENDERECO inválido");
+    if !endereco.ip().is_loopback() && token_mestre.is_empty() {
+        eprintln!("defina RELAY_TOKEN para expor fora do localhost");
+        std::process::exit(2);
+    }
+    let estado = Arc::new(Estado {
+        db: PathBuf::from(env("RELAY_DB", "relay.sqlite")),
+        token_mestre,
+        livekit: livekit::LiveKit::novo(
+            env("LIVEKIT_URL", "http://127.0.0.1:7880"),
+            obrigatoria("LIVEKIT_API_KEY"),
+            obrigatoria("LIVEKIT_API_SECRET"),
+        ),
+        livekit_publica: env("LIVEKIT_URL_PUBLICA", "/lk"),
+        relay_py: std::env::var("RELAY_PY_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
+        chamadas: Mutex::new(HashMap::new()),
+        http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),
+    });
+    if !estado.db.exists() {
+        eprintln!("banco não encontrado: {} (o relay_server.py cria e migra; este serviço só lê)", estado.db.display());
+        std::process::exit(2);
+    }
+
+    let ouvinte = tokio::net::TcpListener::bind(endereco).await.expect("abrir porta");
+    tracing::info!("relay-api em http://{endereco} (LiveKit {})", estado.livekit.url_interna);
+    axum::serve(ouvinte, rotas(estado))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .expect("servidor");
+}

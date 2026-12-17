@@ -1,0 +1,148 @@
+//! Rotas de chamada de áudio e compartilhamento de tela.
+//!
+//! - `GET  /chamadas`                → salas com gente em chamada agora
+//! - `GET  /chamadas/{sala}`         → quem está na chamada da sala
+//! - `POST /chamadas/{sala}/entrar`  → token do LiveKit para entrar
+//! - `POST /chamadas/webhook`        → eventos do LiveKit (assinados): avisa a sala quando a chamada começa e acaba
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::Json;
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+
+use crate::auth::{self, Quem};
+use crate::erro::{ErroHttp, Resultado};
+use crate::livekit::{Participante, SalaAtiva};
+use crate::Estado;
+
+#[derive(Serialize)]
+pub struct Chamada {
+    sala: String,
+    ativa: bool,
+    participantes: Vec<Participante>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct PedidoEntrar {
+    /// Só para o token mestre direto (clientes antigos/scripts): em nome de quem entra.
+    de: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Entrada {
+    /// URL do LiveKit. Relativa (ex.: `/lk`) = mesmo host do relay, por WebSocket.
+    url: String,
+    token: String,
+    sala: String,
+    identidade: String,
+    nome_exibicao: String,
+}
+
+fn validar_sala(sala: &str) -> Resultado<()> {
+    if auth::sala_valida(sala) {
+        Ok(())
+    } else {
+        Err(ErroHttp::novo(StatusCode::BAD_REQUEST, "sala_invalida", "Sala deve ter 1–64 caracteres: letras, números, . - _"))
+    }
+}
+
+/// Autentica e, se `declarado` vier, resolve o nome e o apelido (para exibir na chamada). Tudo num só acesso ao banco.
+async fn quem_e_apelido(estado: &Estado, headers: HeaderMap, metodo: Method, declarado: Option<String>)
+    -> Resultado<(Quem, Option<(String, Option<String>)>)> {
+    let db = estado.db.clone();
+    let mestre = estado.token_mestre.clone();
+    tokio::task::spawn_blocking(move || {
+        let con = auth::abrir(&db).map_err(|e| ErroHttp::interno("sqlite abrir", e))?;
+        let quem = auth::identificar(&con, &headers, &metodo, &mestre)?;
+        let Some(declarado) = declarado else { return Ok((quem, None)) };
+        let nome = quem.nome_efetivo(Some(&declarado).filter(|s| !s.is_empty()).map(String::as_str))?;
+        let apelido: Option<String> = con
+            .query_row("SELECT apelido FROM apelido WHERE nome=?", [&nome], |r| r.get(0))
+            .optional()
+            .map_err(|e| ErroHttp::interno("sqlite apelido", e))?;
+        Ok((quem, Some((nome, apelido))))
+    })
+    .await
+    .map_err(|e| ErroHttp::interno("spawn_blocking", e))?
+}
+
+pub async fn listar(State(estado): State<Arc<Estado>>, headers: HeaderMap) -> Resultado<Json<Vec<SalaAtiva>>> {
+    quem_e_apelido(&estado, headers, Method::GET, None).await?;
+    Ok(Json(estado.livekit.salas_ativas().await?))
+}
+
+pub async fn ver(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, headers: HeaderMap) -> Resultado<Json<Chamada>> {
+    validar_sala(&sala)?;
+    quem_e_apelido(&estado, headers, Method::GET, None).await?;
+    let participantes = estado.livekit.participantes(&sala).await?;
+    Ok(Json(Chamada { ativa: !participantes.is_empty(), participantes, sala }))
+}
+
+pub async fn entrar(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, headers: HeaderMap,
+                    corpo: Option<Json<PedidoEntrar>>) -> Resultado<Json<Entrada>> {
+    validar_sala(&sala)?;
+    let pedido = corpo.map(|Json(p)| p).unwrap_or_default();
+    let (_, nomes) = quem_e_apelido(&estado, headers, Method::POST, Some(pedido.de.unwrap_or_default())).await?;
+    let (nome, apelido) = nomes.expect("pedido com nome");
+    let exibicao = apelido.unwrap_or_else(|| nome.clone());
+    let token = estado.livekit.token_entrada(&sala, &nome, &exibicao)?;
+
+    Ok(Json(Entrada { url: estado.livekit_publica.clone(), token, sala, identidade: nome, nome_exibicao: exibicao }))
+}
+
+/// Chamada em andamento, do ponto de vista dos avisos na sala.
+pub struct EmCurso {
+    inicio: Instant,
+    anunciada: bool,
+}
+
+fn duracao(inicio: Instant) -> String {
+    let min = inicio.elapsed().as_secs() / 60;
+    match min {
+        0 => "menos de 1 min".to_owned(),
+        m if m < 60 => format!("{m} min"),
+        m => format!("{}h{:02}", m / 60, m % 60),
+    }
+}
+
+/// O LiveKit avisa quando alguém entra de fato (pedir token não é entrar) e quando a sala esvazia.
+pub async fn webhook(State(estado): State<Arc<Estado>>, headers: HeaderMap, corpo: Bytes) -> Resultado<StatusCode> {
+    let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let Some(ev) = estado.livekit.verificar_webhook(auth, &corpo) else {
+        return Err(ErroHttp::novo(StatusCode::UNAUTHORIZED, "webhook_invalido", "Assinatura do webhook inválida."));
+    };
+    let Some(sala) = ev.room.as_ref().map(|r| r.name.clone()).filter(|s| auth::sala_valida(s)) else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    let aviso = {
+        let mut em_curso = estado.chamadas.lock().unwrap_or_else(|e| e.into_inner());
+        match ev.event.as_str() {
+            "room_started" => {
+                em_curso.insert(sala.clone(), EmCurso { inicio: Instant::now(), anunciada: false });
+                None
+            }
+            "participant_joined" => {
+                let c = em_curso.entry(sala.clone()).or_insert_with(|| EmCurso { inicio: Instant::now(), anunciada: false });
+                let p = ev.participant.as_ref();
+                let nome = p.map(|p| if p.name.is_empty() { &p.identity } else { &p.name }).cloned().unwrap_or_default();
+                (!std::mem::replace(&mut c.anunciada, true))
+                    .then(|| format!("📞 **{nome}** começou uma chamada. Entre pelo 📞 no topo da sala."))
+            }
+            "room_finished" => em_curso
+                .remove(&sala)
+                .filter(|c| c.anunciada)
+                .map(|c| format!("📞 Chamada encerrada ({}).", duracao(c.inicio))),
+            _ => None,
+        }
+    };
+    if let Some(texto) = aviso {
+        tracing::info!("chamada em {sala}: {}", ev.event);
+        estado.avisar_sala(&sala, &texto).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

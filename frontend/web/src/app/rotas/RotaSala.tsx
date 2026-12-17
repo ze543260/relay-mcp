@@ -37,6 +37,7 @@ import { rotaSala } from "../router";
 import { AbrirArtefatoContexto } from "@/features/artefatos/api";
 import { useMeuStatus, useOcioso } from "@/features/presenca/status";
 import { AbrirPerfilContexto } from "@/features/perfil/api";
+import { BotaoChamada, FaixaChamada } from "@/features/chamadas/Chamada";
 
 export function RotaSala() {
   const { sala } = rotaSala.useParams();
@@ -225,7 +226,8 @@ export function RotaSala() {
             ))}
           </div>
           <div className="hidden xl:contents"><Participantes autores={autores} /></div>
-          <Button variant="ghost" size="icon" className="ml-auto size-11 md:size-8 xl:ml-0" aria-label={textos.buscaSala.abrir(sala)}
+          <div className="ml-auto xl:ml-0"><BotaoChamada sala={sala} /></div>
+          <Button variant="ghost" size="icon" className="size-11 md:size-8" aria-label={textos.buscaSala.abrir(sala)}
             title={`${textos.buscaSala.abrir(sala)} (Ctrl Shift F)`} onClick={abrirBuscaSala}>
             <SearchIcon />
           </Button>
@@ -267,6 +269,7 @@ export function RotaSala() {
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
+        <FaixaChamada salaAtual={sala} />
         {reuniaoAtiva && <Suspense fallback={null}><FaixaReuniao sala={sala} eu={nome} admin={admin} /></Suspense>}
         {novaReuniao && (
           <Suspense fallback={null}>
