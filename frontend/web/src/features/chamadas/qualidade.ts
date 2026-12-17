@@ -49,3 +49,28 @@ export function useQualidadeTela(): QualidadeTela {
     () => "texto",
   );
 }
+
+// Som do microfone: "voz" (padrão, com filtros de voz) ou "alta" (música/instrumento: estéreo
+// 128 kbps, sem cancelamento de eco, supressão de ruído nem ganho automático; pede fone).
+export type ModoSom = "voz" | "alta";
+const CHAVE_SOM = "relay-chamada-modo-som";
+let somAtual: ModoSom = ler(CHAVE_SOM) === "alta" ? "alta" : "voz";
+const ouvintesSom = new Set<() => void>();
+
+export const modoSom = (): ModoSom => somAtual;
+export const ehModoSom = (v: unknown): v is ModoSom => v === "voz" || v === "alta";
+
+export function gravarModoSom(m: ModoSom): void {
+  if (m === somAtual) return;
+  somAtual = m;
+  gravar(CHAVE_SOM, m);
+  ouvintesSom.forEach((f) => f());
+}
+
+export function useModoSom(): ModoSom {
+  return useSyncExternalStore(
+    (f) => { ouvintesSom.add(f); return () => { ouvintesSom.delete(f); }; },
+    () => somAtual,
+    () => "voz",
+  );
+}

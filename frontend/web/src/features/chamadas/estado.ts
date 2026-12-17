@@ -1,10 +1,10 @@
 import { useSyncExternalStore } from "react";
-import type { Participant, RemoteTrack, Room, VideoTrack } from "livekit-client";
+import type { AudioCaptureOptions, Participant, RemoteTrack, Room, TrackPublishOptions, VideoTrack } from "livekit-client";
 import { ErroApi } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { pedirEntrada, urlLiveKit } from "./api";
-import { PRESETS_TELA, qualidadeTela } from "./qualidade";
+import { gravarModoSom, type ModoSom, modoSom, PRESETS_TELA, qualidadeTela } from "./qualidade";
 import { textosChamada as t } from "./textos";
 
 // Uma chamada por aba, fora do React: continua ao trocar de sala. O livekit-client (~200 KB) só carrega
@@ -18,6 +18,7 @@ export interface PessoaNaChamada {
   eu: boolean;
   falando: boolean;
   microfone: boolean;
+  camera: boolean;
   tela: boolean;
 }
 
@@ -33,13 +34,15 @@ export interface EstadoChamada {
   pessoas: PessoaNaChamada[];
   microfone: boolean;
   compartilhando: boolean;
+  camera: boolean;
   telas: TelaCompartilhada[];
+  cameras: TelaCompartilhada[];
   /** Autoplay barrado pelo navegador: precisa de um clique para tocar o áudio dos outros. */
   somBloqueado: boolean;
 }
 
 const OCIOSA: EstadoChamada = {
-  fase: "ociosa", sala: null, pessoas: [], microfone: false, compartilhando: false, telas: [], somBloqueado: false,
+  fase: "ociosa", sala: null, pessoas: [], microfone: false, compartilhando: false, camera: false, telas: [], cameras: [], somBloqueado: false,
 };
 
 let estado: EstadoChamada = OCIOSA;
@@ -68,7 +71,7 @@ export const podeCompartilharTela = (): boolean =>
 function pessoa(p: Participant, eu: boolean): PessoaNaChamada {
   return {
     identidade: p.identity, nome: p.name || p.identity, eu,
-    falando: p.isSpeaking, microfone: p.isMicrophoneEnabled, tela: p.isScreenShareEnabled,
+    falando: p.isSpeaking, microfone: p.isMicrophoneEnabled, camera: p.isCameraEnabled, tela: p.isScreenShareEnabled,
   };
 }
 
@@ -77,15 +80,21 @@ async function sincronizar(r: Room): Promise<void> {
   const { Track } = await import("livekit-client");
   const todos: [Participant, boolean][] = [[r.localParticipant, true], ...[...r.remoteParticipants.values()].map((p) => [p, false] as [Participant, boolean])];
   const telas: TelaCompartilhada[] = [];
+  const cameras: TelaCompartilhada[] = [];
   for (const [p] of todos) {
-    const trilha = p.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
-    if (trilha) telas.push({ identidade: p.identity, nome: p.name || p.identity, trilha });
+    const nome = p.name || p.identity;
+    const tela = p.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
+    if (tela) telas.push({ identidade: p.identity, nome, trilha: tela });
+    const cam = p.getTrackPublication(Track.Source.Camera);
+    if (cam?.videoTrack && !cam.isMuted) cameras.push({ identidade: p.identity, nome, trilha: cam.videoTrack });
   }
   definir({
     pessoas: todos.map(([p, eu]) => pessoa(p, eu)),
     microfone: r.localParticipant.isMicrophoneEnabled,
     compartilhando: r.localParticipant.isScreenShareEnabled,
+    camera: r.localParticipant.isCameraEnabled,
     telas,
+    cameras,
     somBloqueado: !r.canPlaybackAudio,
   });
 }
@@ -109,6 +118,26 @@ function limpar(): void {
   audios.clear();
   sala = null;
   definir(OCIOSA);
+}
+
+/** Captura e publicação do microfone conforme o modo de som. */
+function capturaMicrofone(m: ModoSom): AudioCaptureOptions {
+  return m === "alta"
+    ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: 2 }
+    // voiceIsolation (ligado por padrão na lib) corta começo/fim de palavra e voz baixa.
+    : { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: false };
+}
+
+async function publicacaoMicrofone(m: ModoSom): Promise<TrackPublishOptions> {
+  const { AudioPresets } = await import("livekit-client");
+  return m === "alta"
+    ? { audioPreset: AudioPresets.musicHighQuality, forceStereo: true, dtx: false, red: false }
+    : { audioPreset: AudioPresets.music, dtx: true, red: true };
+}
+
+async function ligarMicrofone(r: Room): Promise<void> {
+  const m = modoSom();
+  await r.localParticipant.setMicrophoneEnabled(true, capturaMicrofone(m), await publicacaoMicrofone(m));
 }
 
 function erroAoEntrar(e: unknown): string {
@@ -161,7 +190,7 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
     definir({ fase: "conectada" });
     await sincronizar(r);
     try {
-      await r.localParticipant.setMicrophoneEnabled(true);
+      await ligarMicrofone(r);
     } catch (e) {
       // Sem microfone a pessoa fica na chamada só ouvindo; pode tentar de novo pelo botão.
       if (minha === geracao) avisar("erro", erroAoEntrar(e));
@@ -189,9 +218,48 @@ export async function sairDaChamada(): Promise<void> {
 export async function alternarMicrofone(): Promise<void> {
   if (!sala) return;
   try {
-    await sala.localParticipant.setMicrophoneEnabled(!sala.localParticipant.isMicrophoneEnabled);
+    if (sala.localParticipant.isMicrophoneEnabled) await sala.localParticipant.setMicrophoneEnabled(false);
+    else await ligarMicrofone(sala);
   } catch (e) {
     avisar("erro", erroAoEntrar(e));
+  }
+  if (sala) await sincronizar(sala);
+}
+
+/** Troca o modo de som; com o microfone aberto, republica na hora com a captura nova. */
+export async function definirModoSom(m: ModoSom): Promise<void> {
+  gravarModoSom(m);
+  const r = sala;
+  if (!r) return;
+  const { Track } = await import("livekit-client");
+  const pub = r.localParticipant.getTrackPublication(Track.Source.Microphone);
+  const aberto = r.localParticipant.isMicrophoneEnabled;
+  try {
+    // Sem isso o setMicrophoneEnabled só desmutaria a trilha antiga, com a captura antiga.
+    if (pub?.track) await r.localParticipant.unpublishTrack(pub.track);
+    if (aberto && r === sala) await ligarMicrofone(r);
+  } catch (e) {
+    avisar("erro", erroAoEntrar(e));
+  }
+  if (sala) await sincronizar(sala);
+}
+
+export async function alternarCamera(): Promise<void> {
+  if (!sala) return;
+  const r = sala;
+  try {
+    if (r.localParticipant.isCameraEnabled) {
+      await r.localParticipant.setCameraEnabled(false);
+    } else {
+      const { VideoPresets } = await import("livekit-client");
+      // 1080p30 na camada cheia; o simulcast manda também camadas menores para as miniaturas.
+      await r.localParticipant.setCameraEnabled(true,
+        { resolution: VideoPresets.h1080.resolution },
+        { videoEncoding: VideoPresets.h1080.encoding, simulcast: true });
+    }
+  } catch (e) {
+    const semAcesso = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "NotFoundError");
+    avisar("erro", semAcesso ? t.erros.camera : t.erros.conexao);
   }
   if (sala) await sincronizar(sala);
 }

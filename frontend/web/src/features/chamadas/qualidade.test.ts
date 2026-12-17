@@ -16,3 +16,15 @@ describe("qualidade da tela", () => {
     expect(localStorage.getItem("relay-chamada-qualidade-tela")).toBe("uhd");
   });
 });
+
+describe("modo de som", () => {
+  it("começa em voz, só aceita voz/alta e lembra a escolha", async () => {
+    const { ehModoSom, gravarModoSom, modoSom } = await import("./qualidade");
+    expect(modoSom()).toBe("voz");
+    expect(ehModoSom("alta")).toBe(true);
+    expect(ehModoSom("musica")).toBe(false);
+    gravarModoSom("alta");
+    expect(modoSom()).toBe("alta");
+    expect(localStorage.getItem("relay-chamada-modo-som")).toBe("alta");
+  });
+});

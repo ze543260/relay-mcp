@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { ChevronDownIcon, Maximize2Icon, MicIcon, MicOffIcon, MonitorOffIcon, MonitorUpIcon, PhoneIcon, PhoneOffIcon, Volume2Icon } from "lucide-react";
+import { ChevronDownIcon, Maximize2Icon, MicIcon, MicOffIcon, VideoIcon, VideoOffIcon, MonitorOffIcon, MonitorUpIcon, PhoneIcon, PhoneOffIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -12,10 +12,10 @@ import { FotoPerfil } from "@/features/perfil/FotoPerfil";
 import { corDe, ehIa, siglaDe } from "@/shared/lib/formato";
 import { semServicoDeChamadas, useChamada } from "./api";
 import {
-  alternarMicrofone, alternarTela, entrarNaChamada, liberarSom, podeCompartilharTela, sairDaChamada, useEstadoChamada,
+  alternarCamera, alternarMicrofone, alternarTela, definirModoSom, entrarNaChamada, liberarSom, podeCompartilharTela, sairDaChamada, useEstadoChamada,
   type PessoaNaChamada, type TelaCompartilhada,
 } from "./estado";
-import { definirQualidadeTela, ehQualidadeTela, QUALIDADES_TELA, useQualidadeTela } from "./qualidade";
+import { definirQualidadeTela, ehModoSom, ehQualidadeTela, QUALIDADES_TELA, useModoSom, useQualidadeTela } from "./qualidade";
 import { textosChamada as t } from "./textos";
 
 /** Botão do topo da sala: entra (ou começa) a chamada desta sala. Some onde o serviço de chamadas não existe. */
@@ -56,25 +56,63 @@ function Pessoa({ p }: { p: PessoaNaChamada }) {
   );
 }
 
-function Tela({ tela, minha }: { tela: TelaCompartilhada; minha: boolean }) {
-  const rotulo = minha ? t.suaTela : t.telaDe(tela.nome);
+/** Vídeo de uma trilha (tela ou câmera) com legenda e botão de tela cheia. */
+function Video({ video, rotulo, tipo, minha }: {
+  video: TelaCompartilhada; rotulo: string; tipo: "tela" | "camera"; minha: boolean;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    tela.trilha.attach(el);
-    return () => { tela.trilha.detach(el); };
-  }, [tela.trilha]);
+    video.trilha.attach(el);
+    return () => { video.trilha.detach(el); };
+  }, [video.trilha]);
   return (
-    <figure className={cn("group/tela relative min-w-0 overflow-hidden rounded-lg border bg-black", minha ? "md:max-w-xs md:flex-none" : "flex-1")}>
-      <video ref={ref} autoPlay playsInline muted className="max-h-[55vh] w-full object-contain" aria-label={rotulo} />
-      <figcaption className="absolute bottom-2 left-2 rounded-md bg-black/60 px-2 py-0.5 text-xs text-white">{rotulo}</figcaption>
+    <figure className={cn("group/video relative min-w-0 overflow-hidden rounded-lg border bg-black",
+      tipo === "tela" && (minha ? "md:max-w-xs md:flex-none" : "flex-1"),
+      tipo === "camera" && "aspect-video")}>
+      <video ref={ref} autoPlay playsInline muted aria-label={rotulo}
+        className={cn(tipo === "tela" ? "max-h-[55vh] w-full object-contain" : "size-full object-cover",
+          // A própria câmera espelhada, como num espelho; os outros veem sem espelhar.
+          tipo === "camera" && minha && "-scale-x-100")} />
+      <figcaption className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate rounded-md bg-black/60 px-2 py-0.5 text-xs text-white">{rotulo}</figcaption>
       <Button variant="secondary" size="icon" aria-label={t.telaCheia} title={t.telaCheia}
-        className="absolute top-2 right-2 size-8 opacity-0 transition-opacity group-hover/tela:opacity-100 focus-visible:opacity-100"
+        className="absolute top-2 right-2 size-8 opacity-0 transition-opacity group-hover/video:opacity-100 focus-visible:opacity-100"
         onClick={() => void ref.current?.requestFullscreen?.()}>
         <Maximize2Icon />
       </Button>
     </figure>
+  );
+}
+
+/** Modo de som do microfone: voz (padrão) ou alta qualidade para música. */
+function SeletorSom() {
+  const modo = useModoSom();
+  const atual = t.modos[modo];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={
+        <Button variant="ghost" size="icon" className="-ml-1 h-11 w-6 md:h-8 md:w-5"
+          aria-label={`${t.modoSom}: ${atual.nome}`} title={`${t.modoSom}: ${atual.nome}`} />
+      }>
+        <ChevronDownIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-64">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t.modoSom}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={modo} onValueChange={(v) => { if (ehModoSom(v)) void definirModoSom(v); }}>
+            {(["voz", "alta"] as const).map((m) => (
+              <DropdownMenuRadioItem key={m} value={m} closeOnClick>
+                <span className="flex-1 whitespace-nowrap">{t.modos[m].nome}</span>
+                <span className="pr-4 text-xs whitespace-nowrap text-muted-foreground">{t.modos[m].detalhe}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <p className="max-w-64 px-2 py-1.5 text-xs text-muted-foreground">{t.modoSomAviso}</p>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -111,7 +149,7 @@ function SeletorQualidade({ compartilhando }: { compartilhando: boolean }) {
   );
 }
 
-/** Faixa da chamada em andamento (em qualquer sala): pessoas, microfone, tela, sair e as telas compartilhadas. */
+/** Faixa da chamada em andamento (em qualquer sala): pessoas, microfone, câmera, tela, sair, câmeras e telas. */
 export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
   const ch = useEstadoChamada();
   const navegar = useNavigate();
@@ -120,7 +158,9 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
   const status = ch.fase === "conectando" ? t.conectando : ch.fase === "reconectando" ? t.reconectando : t.pessoas(ch.pessoas.length);
   const eu = ch.pessoas.find((p) => p.eu)?.identidade;
   // As dos outros primeiro e grandes; a sua por último, em miniatura, para conferir o que está indo.
-  const telas = [...ch.telas].sort((a, b) => Number(a.identidade === eu) - Number(b.identidade === eu));
+  const meuPorUltimo = (a: TelaCompartilhada, b: TelaCompartilhada) => Number(a.identidade === eu) - Number(b.identidade === eu);
+  const telas = [...ch.telas].sort(meuPorUltimo);
+  const cameras = [...ch.cameras].sort(meuPorUltimo);
 
   return (
     <section aria-label={t.regiao} className="border-b bg-primary/8 px-4 py-2 md:px-6">
@@ -148,6 +188,13 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
             onClick={() => void alternarMicrofone()}>
             {ch.microfone ? <MicIcon /> : <MicOffIcon />}
           </Button>
+          <SeletorSom />
+          <Button variant={ch.camera ? "default" : "outline"} size="icon" className="size-11 md:size-8"
+            disabled={ch.fase !== "conectada"} aria-pressed={ch.camera}
+            aria-label={ch.camera ? t.fecharCamera : t.abrirCamera} title={ch.camera ? t.fecharCamera : t.abrirCamera}
+            onClick={() => void alternarCamera()}>
+            {ch.camera ? <VideoIcon /> : <VideoOffIcon />}
+          </Button>
           {podeCompartilharTela() && (
             <Button variant={ch.compartilhando ? "default" : "outline"} size="icon" className="size-11 md:size-8"
               disabled={ch.fase !== "conectada"} aria-pressed={ch.compartilhando}
@@ -163,9 +210,20 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
           </Button>
         </div>
       </div>
+      {cameras.length > 0 && (
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] md:max-w-5xl">
+          {cameras.map((x) => (
+            <Video key={x.identidade} video={x} tipo="camera" minha={x.identidade === eu}
+              rotulo={x.identidade === eu ? t.suaCamera : x.nome} />
+          ))}
+        </div>
+      )}
       {telas.length > 0 && (
         <div className="mt-2 flex flex-col gap-2 md:flex-row">
-          {telas.map((x) => <Tela key={x.identidade} tela={x} minha={x.identidade === eu} />)}
+          {telas.map((x) => (
+            <Video key={x.identidade} video={x} tipo="tela" minha={x.identidade === eu}
+              rotulo={x.identidade === eu ? t.suaTela : t.telaDe(x.nome)} />
+          ))}
         </div>
       )}
     </section>

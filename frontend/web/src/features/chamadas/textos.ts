@@ -14,6 +14,15 @@ export const textosChamada = {
   compartilhandoTela: "compartilhando a tela",
   abrirMicrofone: "Abrir microfone",
   fecharMicrofone: "Fechar microfone",
+  abrirCamera: "Ligar câmera",
+  fecharCamera: "Desligar câmera",
+  suaCamera: "Você",
+  modoSom: "Som do microfone",
+  modos: {
+    voz: { nome: "Voz", detalhe: "filtros de voz · 48 kbps" },
+    alta: { nome: "Alta qualidade", detalhe: "estéreo · 128 kbps" },
+  },
+  modoSomAviso: "Alta qualidade é para música ou instrumento: sem cancelamento de eco nem supressão de ruído. Use fone.",
   compartilharTela: "Compartilhar tela",
   pararTela: "Parar de compartilhar",
   qualidadeTela: "Qualidade da tela",
@@ -33,6 +42,7 @@ export const textosChamada = {
   telaCheia: "Tela cheia",
   erros: {
     microfone: "Sem acesso ao microfone. Libere a permissão no navegador e tente de novo.",
+    camera: "Sem acesso à câmera. Libere a permissão no navegador e tente de novo.",
     indisponivel: "As chamadas estão indisponíveis agora. Tente de novo em instantes.",
     conexao: "Não deu para conectar na chamada. Confira a rede e tente de novo.",
     caiu: "A chamada caiu.",
