@@ -16,19 +16,19 @@ done
 
 # Cópia de segurança do que está no ar (só código/config, sem dados nem segredos).
 mkdir -p "$D/relay/app" "$D/api" "$D/livekit"
-cp -a "$D/compose.yaml" "$D/relay/Dockerfile" "$D/livekit/livekit.yaml" "$ANTES/" 2>/dev/null || true
-cp -a "$D/relay/app" "$ANTES/app"
-[[ -d $D/api ]] && cp -a "$D/api" "$ANTES/api"
+cp -r --preserve=timestamps "$D/compose.yaml" "$D/relay/Dockerfile" "$D/livekit/livekit.yaml" "$ANTES/" 2>/dev/null || true
+cp -r --preserve=timestamps "$D/relay/app" "$ANTES/app"
+[[ -d $D/api ]] && cp -r --preserve=timestamps "$D/api" "$ANTES/api"
 
 servicos=(relay)
-rsync -a "$SRC/deploy/compose.yaml" "$D/"
-rsync -a "$SRC/deploy/relay/Dockerfile" "$D/relay/"
-rsync -a "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
+rsync -rlt "$SRC/deploy/compose.yaml" "$D/"
+rsync -rlt "$SRC/deploy/relay/Dockerfile" "$D/relay/"
+rsync -rlt "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
 mkdir -p "$D/relay/app/frontend/web"
-rsync -a "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$D/relay/app/"
-rsync -a --delete "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
+rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$D/relay/app/"
+rsync -rlt --delete "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
 if [[ -d $SRC/api ]]; then
-  rsync -a --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
+  rsync -rlt --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
   servicos+=(relay-api livekit)
 else
   echo "::warning::sem api/ neste commit: relay-api e LiveKit ficam como estão"
@@ -52,11 +52,11 @@ if saudavel; then
 fi
 
 echo "::error::relay não respondeu em $SAUDE; voltando a versão anterior"
-rm -rf "$D/relay/app" && cp -a "$ANTES/app" "$D/relay/app"
-[[ -d $ANTES/api ]] && { rm -rf "$D/api"; cp -a "$ANTES/api" "$D/api"; }
-[[ -f $ANTES/compose.yaml ]] && cp -a "$ANTES/compose.yaml" "$D/"
-[[ -f $ANTES/Dockerfile ]] && cp -a "$ANTES/Dockerfile" "$D/relay/"
-[[ -f $ANTES/livekit.yaml ]] && cp -a "$ANTES/livekit.yaml" "$D/livekit/"
+rm -rf "$D/relay/app" && cp -r --preserve=timestamps "$ANTES/app" "$D/relay/app"
+[[ -d $ANTES/api ]] && { rm -rf "$D/api"; cp -r --preserve=timestamps "$ANTES/api" "$D/api"; }
+[[ -f $ANTES/compose.yaml ]] && cp -r --preserve=timestamps "$ANTES/compose.yaml" "$D/"
+[[ -f $ANTES/Dockerfile ]] && cp -r --preserve=timestamps "$ANTES/Dockerfile" "$D/relay/"
+[[ -f $ANTES/livekit.yaml ]] && cp -r --preserve=timestamps "$ANTES/livekit.yaml" "$D/livekit/"
 subir "${servicos[@]}"
 saudavel && echo "rollback ok" || echo "::error::rollback também não respondeu"
 exit 1
