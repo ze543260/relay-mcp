@@ -19,6 +19,7 @@ const PORCODIGO: Record<string, Traducao> = {
   mensagem_grande: { mensagem: "Mensagem grande demais (máx. 64 KB).", campo: "texto" },
   credencial_detectada: { mensagem: "Parece que a mensagem tem uma credencial (token, chave, senha). Não foi enviada.", campo: "texto" },
   limite_excedido: { mensagem: "Devagar: limite de envio atingido.", campo: "texto" },
+  muitas_tentativas: { mensagem: "Muitas tentativas erradas. Espere 15 minutos e tente de novo.", campo: "token" },
   proibido: { mensagem: "Você não tem permissão para isso.", campo: "raiz" },
   requer_humano: { mensagem: "Só quem entra com um token humano próprio confirma fatos (o token de admin não vale).", campo: "raiz" },
   requer_dono: { mensagem: "Só o dono (com token humano próprio) ou o admin editam a ficha.", campo: "raiz" },
