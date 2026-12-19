@@ -1,4 +1,4 @@
-//! E-mail de convite e de senha esquecida, pelo SMTP do Stalwart da VPS.
+//! E-mail de convite e de senha esquecida, por SMTP (na VM, OCI Email Delivery). O corpo vem de `crate::email`.
 //!
 //! Configuração por ambiente (segredos só no env file da VM):
 //! - `SMTP_HOST` (sem ele, nada é enviado: o e-mail vai para o log, para desenvolvimento);
@@ -8,8 +8,7 @@
 
 use std::time::Duration;
 
-use lettre::message::header::ContentType;
-use lettre::message::Mailbox;
+use lettre::message::{Mailbox, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -50,10 +49,10 @@ impl Correio {
         Ok(Self::Smtp { transporte: Box::new(b.build()), de })
     }
 
-    pub async fn enviar(&self, para: &str, assunto: &str, texto: String) -> Result<(), String> {
+    pub async fn enviar(&self, para: &str, email: &crate::email::Email) -> Result<(), String> {
         match self {
             Self::Log => {
-                tracing::warn!("e-mail (sem SMTP) para {para}: {assunto}\n{texto}");
+                tracing::warn!("e-mail (sem SMTP) para {para}: {}\n{}", email.assunto, email.texto());
                 Ok(())
             }
             Self::Smtp { transporte, de } => {
@@ -62,10 +61,9 @@ impl Correio {
                 let msg = Message::builder()
                     .from(de.clone())
                     .to(para)
-                    .subject(assunto)
+                    .subject(&email.assunto)
                     .message_id(Some(format!("<{}@{dominio}>", crate::sessao::novo_id().map_err(|_| "id")?)))
-                    .header(ContentType::TEXT_PLAIN)
-                    .body(texto)
+                    .multipart(MultiPart::alternative_plain_html(email.texto(), email.html()))
                     .map_err(|e| format!("montar e-mail: {e}"))?;
                 transporte.send(msg).await.map(|_| ()).map_err(|e| format!("SMTP: {e}"))
             }

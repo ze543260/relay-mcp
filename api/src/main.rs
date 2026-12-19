@@ -8,6 +8,7 @@ mod auth;
 mod chamadas;
 mod contas;
 mod correio;
+mod email;
 mod erro;
 mod livekit;
 mod sessao;

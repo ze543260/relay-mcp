@@ -272,16 +272,35 @@ async fn convidar_(estado: &Arc<Estado>, headers: &HeaderMap, corpo: &[u8]) -> R
     .await?;
 
     let link = format!("{}/convite#{token}", estado.url_publica);
-    let para_quem = match &nome {
-        Some(n) => format!("Com ele você passa a entrar como {n} usando e-mail e senha.\n\n"),
-        None => String::new(),
+    let (titulo, paragrafos, botao) = match &nome {
+        Some(n) => (
+            format!("{por} liberou sua senha no Relay"),
+            vec![
+                format!("Agora você pode entrar no Relay como {n} usando usuário e senha."),
+                "Abra o link abaixo e escolha a sua senha.".to_owned(),
+            ],
+            "Criar minha senha",
+        ),
+        None => (
+            format!("{por} convidou você para o Relay"),
+            vec!["Abra o link abaixo, escolha um nome de usuário e uma senha, e você entra direto na sala da equipe."
+                .to_owned()],
+            "Aceitar o convite",
+        ),
     };
-    let corpo_email = format!(
-        "Olá!\n\n{por} convidou você para o Relay.\n\n{para_quem}Para criar sua conta, abra o link abaixo e escolha \
-         um nome de usuário e uma senha:\n\n{link}\n\nO link vale por 7 dias e funciona uma vez só. Se você não \
-         esperava este convite, pode ignorar este e-mail.\n"
-    );
-    if let Err(erro) = estado.correio.enviar(&email, "Convite para o Relay", corpo_email).await {
+    let corpo_email = crate::email::Email {
+        assunto: "Convite para o Relay".into(),
+        resumo: format!("{por} convidou você. O link vale por {CONVITE_DIAS} dias."),
+        titulo,
+        paragrafos,
+        botao: botao.into(),
+        link,
+        aviso: format!("O link vale por {CONVITE_DIAS} dias e funciona uma vez só."),
+        rodape: "Você recebeu este e-mail porque alguém da equipe convidou este endereço para o Relay. Se não esperava, \
+                 pode ignorar: nada acontece sem você abrir o link."
+            .into(),
+    };
+    if let Err(erro) = estado.correio.enviar(&email, &corpo_email).await {
         tracing::error!("convite para {email}: {erro}");
         let e = estado.clone();
         let _ = bloqueante(move || {
@@ -544,13 +563,20 @@ async fn esqueci_(estado: &Arc<Estado>, corpo: &[u8]) -> Resultado<Response> {
     .await?;
     if let Some(nome) = alvo {
         let link = format!("{}/redefinir#{token}", estado.url_publica);
-        let texto = format!(
-            "Olá, {nome}!\n\nAlguém pediu para trocar a senha da sua conta no Relay. Para escolher uma senha nova, \
-             abra o link abaixo:\n\n{link}\n\nO link vale por 1 hora e funciona uma vez só. Se não foi você, ignore \
-             este e-mail: sua senha continua a mesma.\n"
-        );
+        let texto = crate::email::Email {
+            assunto: "Trocar a senha do Relay".into(),
+            resumo: "Link para escolher uma senha nova. Vale por 1 hora.".into(),
+            titulo: format!("Trocar a senha de {nome}"),
+            paragrafos: vec!["Alguém pediu para trocar a senha da sua conta no Relay. Para escolher uma senha nova, abra o \
+                              link abaixo."
+                .into()],
+            botao: "Escolher senha nova".into(),
+            link,
+            aviso: "O link vale por 1 hora e funciona uma vez só.".into(),
+            rodape: "Se não foi você, ignore este e-mail: sua senha continua a mesma.".into(),
+        };
         // Falha de envio não muda a resposta: quem pediu não pode descobrir se o e-mail tem conta.
-        match estado.correio.enviar(&email, "Trocar a senha do Relay", texto).await {
+        match estado.correio.enviar(&email, &texto).await {
             Ok(()) => tracing::info!("link de nova senha enviado para {nome}"),
             Err(erro) => tracing::error!("nova senha para {nome}: {erro}"),
         }
