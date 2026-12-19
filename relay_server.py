@@ -1054,9 +1054,11 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/fluxos/([a-z][a-z0-9-]{0,47})", caminho)
             if m and metodo == "GET":
                 return self.ver_fluxo(m.group(1), q)
-            m = re.fullmatch(r"/jira/tickets/([^/]+)", caminho)
-            if m and metodo == "GET":
+            m = re.fullmatch(r"/jira/tickets/([^/]+)(/sala)?", caminho)
+            if m and metodo == "GET" and not m.group(2):
                 return self.jira_ticket(unquote(m.group(1)))
+            if m and metodo == "POST" and m.group(2):
+                return self.jira_abrir_sala(unquote(m.group(1)))
             m = re.fullmatch(r"/sprints/(\d+)", caminho)
             if m and metodo == "PATCH":
                 return self.alterar_sprint(int(m.group(1)))
@@ -1179,9 +1181,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ligado": False, "projetos": [], "site": None})
         self._json(200, {"ligado": True, "projetos": JIRA.projetos, "site": JIRA.site})
 
-    def jira_ticket(self, chave: str) -> None:
-        with conectar() as con:
-            self._quem(con)
+    def _ticket_jira(self, chave: str) -> dict:
         if JIRA is None:
             raise ErroHttp(503, "jira_desligado", "Integração com o Jira não configurada neste relay.")
         valida = JIRA.chave_valida(chave)
@@ -1193,7 +1193,28 @@ class Handler(BaseHTTPRequestHandler):
             raise ErroHttp(502, "jira_indisponivel", str(e)) from None
         if ticket is None:
             raise ErroHttp(404, "ticket_nao_encontrado", f"{valida} não existe ou não é visível para o relay.")
-        self._json(200, ticket, {"Cache-Control": "private, max-age=60"})
+        return ticket
+
+    def jira_ticket(self, chave: str) -> None:
+        with conectar() as con:
+            self._quem(con)
+        self._json(200, self._ticket_jira(chave), {"Cache-Control": "private, max-age=60"})
+
+    def jira_abrir_sala(self, chave: str) -> None:
+        """Sala do ticket (`dev-123`, o mesmo nome que o ticket-board usa). Idempotente: só a primeira vez
+        grava o aviso do relay, que é o que faz a sala existir e aparecer para todos."""
+        with conectar() as con:
+            quem = self._quem(con)
+        ticket = self._ticket_jira(chave)  # fora do banco: pode levar segundos no Jira
+        sala = ticket["chave"].lower()
+        with conectar() as con:
+            criada = con.execute("SELECT 1 FROM msg WHERE sala=? LIMIT 1", (sala,)).fetchone() is None
+            if criada:
+                por = quem.nome or "alguém"
+                mensagem_sistema(con, sala, f"🎫 **{por}** abriu a sala do ticket [{ticket['chave']}]({ticket['url']}): {ticket['titulo']}")
+        if criada:
+            notificar()
+        self._json(201 if criada else 200, {"sala": sala, "criada": criada, "ticket": ticket})
 
     # salas e agentes
 

@@ -376,6 +376,8 @@ export const textos = {
     abrir: (chave: string, titulo: string, status: string) => `${chave}: ${titulo} (${status}). Abrir no Jira`,
     abrirNoJira: (chave: string) => `Abrir ${chave} no Jira`,
     faixa: (chave: string) => `Ticket ${chave}`,
+    abrirSala: (chave: string) => `Abrir a sala do ${chave}`,
+    grupoPaleta: "Jira",
   },
   anexos: {
     baixar: "Baixar",

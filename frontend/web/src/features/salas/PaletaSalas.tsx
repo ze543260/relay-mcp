@@ -1,10 +1,11 @@
-import { BrainIcon, FileCodeIcon, HashIcon, KanbanIcon, LoaderIcon, MessageSquareIcon, PlusIcon, UserIcon } from "lucide-react";
+import { BrainIcon, FileCodeIcon, HashIcon, KanbanIcon, LoaderIcon, MessageSquareIcon, PlusIcon, TicketIcon, UserIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { marcar, textoPlano, useBusca } from "@/features/busca/api";
 import { normalizarNome } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
 import { useSalas } from "./useSalas";
+import { ticketsNoTexto, useAbrirSalaTicket, useConfigJira, useTicket } from "@/features/jira/api";
 
 export type Destino =
   | { tipo: "sala"; sala: string }
@@ -27,12 +28,30 @@ function Marcado({ texto, q }: { texto: string; q: string }) {
   return <>{marcar(texto, q).map((p, i) => p.achou ? <mark key={i} className="rounded-sm bg-acento-fundo text-foreground">{p.t}</mark> : p.t)}</>;
 }
 
+/** Ticket digitado na busca (`DEV-284` ou o link): abre a sala do ticket. */
+function ItemTicket({ chave, aoAbrir }: { chave: string; aoAbrir: (sala: string) => void }) {
+  const { data: tk } = useTicket(chave);
+  const abrir = useAbrirSalaTicket();
+  return (
+    <CommandGroup heading={textos.jira.grupoPaleta}>
+      <CommandItem value={`ticket:${chave}`} disabled={abrir.isPending}
+        onSelect={() => abrir.mutate(chave, { onSuccess: (r) => aoAbrir(r.sala) })}>
+        {abrir.isPending ? <LoaderIcon className="animate-spin" /> : <TicketIcon />}
+        <span className="truncate">{textos.jira.abrirSala(chave)}{tk ? `: ${tk.titulo}` : ""}</span>
+        {tk && <CommandShortcut>{tk.status}</CommandShortcut>}
+      </CommandItem>
+    </CommandGroup>
+  );
+}
+
 /** Ctrl/Cmd+K: salas (no cliente) + mensagens, memória, tarefas, artefatos e pessoas (rota /busca). */
 export function PaletaSalas({ aberta, setAberta, salaAtual, aoIr }: Props) {
   const { data: salas = [] } = useSalas();
   const [busca, setBusca] = useState("");
   const q = busca.trim();
   const { data: r, isFetching } = useBusca(q);
+  const { data: cfgJira } = useConfigJira();
+  const ticket = ticketsNoTexto(q, cfgJira, 1)[0] ?? null;
   const nova = normalizarNome(busca);
   const existe = salas.some((s) => s.sala === nova);
   const termo = q.toLowerCase();
@@ -40,7 +59,7 @@ export function PaletaSalas({ aberta, setAberta, salaAtual, aoIr }: Props) {
     ? salas.filter((s) => s.sala.includes(termo) || s.agentes.some((a) => a.toLowerCase().includes(termo))).slice(0, 6)
     : salas.slice(0, 8);
   const res = q.length >= 2 ? r : undefined;
-  const nada = salasFiltradas.length === 0 && !(nova && !existe) && !!res
+  const nada = salasFiltradas.length === 0 && !(nova && !existe) && !ticket && !!res
     && !res.mensagens.length && !res.tarefas.length && !res.artefatos.length && !res.fatos.length && !res.pessoas.length;
 
   useEffect(() => {
@@ -137,6 +156,7 @@ export function PaletaSalas({ aberta, setAberta, salaAtual, aoIr }: Props) {
               ))}
             </CommandGroup>
           )}
+          {ticket && <ItemTicket chave={ticket} aoAbrir={(sala) => ir({ tipo: "sala", sala })} />}
           {nova && !existe && (
             <CommandGroup heading={t.grupoCriar}>
               <CommandItem value={`nova:${nova}`} onSelect={() => ir({ tipo: "sala", sala: nova })}>

@@ -1,4 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { traduzirErro } from "@/shared/api/erros";
+import { avisar } from "@/shared/lib/avisar";
 import { api, ErroApi } from "@/shared/api/cliente";
 
 export interface ConfigJira {
@@ -68,4 +71,31 @@ export function ticketDaSala(sala: string, cfg: ConfigJira | undefined): string 
   if (!cfg?.ligado) return null;
   const m = /^([a-z][a-z0-9_]{1,9})-([1-9]\d{0,6})$/i.exec(sala);
   return m && cfg.projetos.includes(m[1]!.toUpperCase()) ? `${m[1]!.toUpperCase()}-${m[2]}` : null;
+}
+
+export interface SalaTicket {
+  sala: string;
+  criada: boolean;
+  ticket: Ticket;
+}
+
+/** Abre (ou reaproveita) a sala do ticket (`dev-123`) no servidor; a primeira vez grava o aviso com o link. */
+export function useAbrirSalaTicket() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (chave: string) => api<SalaTicket>(`/jira/tickets/${encodeURIComponent(chave)}/sala`, { metodo: "POST", corpo: {} }),
+    onSuccess: (r) => {
+      qc.setQueryData(["jira", "ticket", r.ticket.chave], r.ticket);
+      if (r.criada) void qc.invalidateQueries({ queryKey: ["salas"] });
+    },
+    onError: (e) => avisar("erro", traduzirErro(e).mensagem),
+  });
+}
+
+/** Abre a sala do ticket e navega até ela. */
+export function useIrParaSalaTicket() {
+  const abrir = useAbrirSalaTicket();
+  const navegar = useNavigate();
+  const ir = (chave: string) => abrir.mutate(chave, { onSuccess: (r) => void navegar({ to: "/s/$sala", params: { sala: r.sala } }) });
+  return { ir, abrindo: abrir.isPending ? abrir.variables : null };
 }

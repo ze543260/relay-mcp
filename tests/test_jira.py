@@ -70,6 +70,23 @@ class TestJira(unittest.TestCase):
         self.falso.falhar = False
         self.assertEqual(pedir("GET", "/jira/tickets/DEV-12")[0], 200)
 
+    def test_abrir_sala_do_ticket_e_idempotente(self) -> None:
+        status, r = pedir("POST", "/jira/tickets/dev-12/sala", {})
+        self.assertEqual((status, r["sala"], r["criada"], r["ticket"]["chave"]), (201, "dev-12", True, "DEV-12"))
+        status, r = pedir("POST", "/jira/tickets/DEV-12/sala", {})
+        self.assertEqual((status, r["criada"]), (200, False))
+        _, msgs = pedir("GET", "/mensagens?sala=dev-12&todas=1")
+        lista = msgs["mensagens"] if isinstance(msgs, dict) else msgs
+        self.assertEqual(len(lista), 1)
+        self.assertEqual(lista[0]["de"], "relay")
+        self.assertIn("[DEV-12](https://exemplo.atlassian.net/browse/DEV-12)", lista[0]["texto"])
+
+    def test_abrir_sala_de_ticket_inexistente_nao_cria_sala(self) -> None:
+        status, r = pedir("POST", "/jira/tickets/DEV-98/sala", {})
+        self.assertEqual((status, r["codigo"]), (404, "ticket_nao_encontrado"))
+        _, salas = pedir("GET", "/salas")
+        self.assertNotIn("dev-98", [s["sala"] for s in salas])
+
     def test_exige_autenticacao(self) -> None:
         self.assertEqual(pedir("GET", "/jira/tickets/DEV-12", token="errado")[0], 401)
         self.assertEqual(pedir("GET", "/jira", token="errado")[0], 401)
