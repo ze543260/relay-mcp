@@ -55,6 +55,7 @@ PASTA_ARQUIVOS = os.environ.get("RELAY_ARQUIVOS", os.path.join(RAIZ, "arquivos")
 TIPOS_EXIBIVEIS = {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "application/pdf",
                    "audio/mpeg", "audio/ogg", "audio/wav", "video/mp4", "video/webm", "text/plain"}
 ESPERA_MAX = 300
+FATOS_LIMITE_MAX = 500     # GET /fatos: a visão em grafo do web pede várias centenas de uma vez
 SESSAO_DIAS = 30
 ONLINE_S = 120
 LIMITE_PAGINA = 100
@@ -246,6 +247,12 @@ MIGRACOES = [
          modo TEXT NOT NULL DEFAULT 'auto' CHECK (modo IN ('auto','ausente','ocupado','invisivel')),
          texto TEXT, emoji TEXT, expira REAL, ocioso INTEGER NOT NULL DEFAULT 0,
          atividade TEXT, atividade_ate REAL, quando REAL NOT NULL);""",
+    # 23: pilha por responsável (docs/PLANO-PILHA.md). `pilha` é a posição na fila de quem é o responsável
+    # (independe da `ordem` do quadro); `pedido_id` liga a tarefa ao pedido de fluxo que ela acompanha.
+    """ALTER TABLE tarefa ADD COLUMN pilha REAL;
+       ALTER TABLE tarefa ADD COLUMN pedido_id INTEGER;
+       CREATE UNIQUE INDEX IF NOT EXISTS tarefa_pedido ON tarefa(pedido_id) WHERE pedido_id IS NOT NULL;
+       CREATE INDEX IF NOT EXISTS tarefa_responsavel ON tarefa(responsavel, status);""",
 ]
 
 STATUS_TAREFA = ("a_fazer", "fazendo", "revisao", "feito")
@@ -985,6 +992,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/fluxos"): self.publicar_fluxo,
                 ("GET", "/fluxos/pedidos"): self.pedidos_fluxo,
                 ("POST", "/fluxos/pedidos"): self.pedir_fluxo,
+                ("POST", "/interno/notificar"): self.notificar_interno,
                 ("GET", "/jira"): self.jira_config,
                 ("GET", "/jira/quadro"): self.jira_quadro,
             }
@@ -1023,6 +1031,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.ver_tarefa(int(m.group(1)))
             if m and metodo in ("PATCH", "DELETE"):
                 return (self.alterar_tarefa if metodo == "PATCH" else self.apagar_tarefa)(int(m.group(1)))
+            m = re.fullmatch(r"/tarefas/(\d+)/fluxo", caminho)
+            if m and metodo == "POST":
+                return self.tarefa_por_fluxo(int(m.group(1)))
             m = re.fullmatch(r"/tarefas/(\d+)/checklist(?:/(\d+))?", caminho)
             if m and metodo == "POST" and m.group(2) is None:
                 return self.criar_item(int(m.group(1)))
@@ -1889,18 +1900,18 @@ class Handler(BaseHTTPRequestHandler):
             con.execute("INSERT INTO arquivo VALUES (?,?,?,?,?,?,?,NULL)", (aid, nome, tipo, tam, h.hexdigest(), de, time.time()))
         self._json(201, {"id": aid, "nome": nome, "tipo": tipo, "tamanho": tam, "url": f"/arquivos/{aid}"})
 
+    def _arquivo_visivel(self, con: sqlite3.Connection, quem: Quem, aid: str) -> tuple:
+        """Linha do anexo se quem pede pode vê-lo (anexo de mensagem privada segue a regra da mensagem)."""
+        linha = con.execute(
+            "SELECT a.nome, a.tipo, a.tamanho, a.de, m.para, m.de, a.criado, a.msg_id, m.sala FROM arquivo a "
+            "LEFT JOIN msg m ON m.id = a.msg_id WHERE a.id=?", (aid,)).fetchone()
+        if not linha or (linha[4] and not quem.admin and quem.nome not in (linha[4], linha[5])):
+            raise ErroHttp(404, "arquivo_inexistente", "Arquivo não existe.")
+        return linha
+
     def baixar_arquivo(self, aid: str, q: dict) -> None:
         with conectar() as con:
-            quem = self._quem(con)
-            linha = con.execute(
-                "SELECT a.nome, a.tipo, a.tamanho, a.de, m.para, m.de FROM arquivo a LEFT JOIN msg m ON m.id = a.msg_id WHERE a.id=?",
-                (aid,)).fetchone()
-        if not linha:
-            raise ErroHttp(404, "arquivo_inexistente", "Arquivo não existe.")
-        nome, tipo, tam, dono, para, autor = linha
-        # Anexo de mensagem privada segue a mesma regra da mensagem.
-        if para and not quem.admin and quem.nome not in (para, autor):
-            raise ErroHttp(404, "arquivo_inexistente", "Arquivo não existe.")
+            nome, tipo, tam = self._arquivo_visivel(con, self._quem(con), aid)[:3]
         caminho = os.path.join(PASTA_ARQUIVOS, aid)
         if not os.path.isfile(caminho):
             raise ErroHttp(404, "arquivo_inexistente", "Arquivo não existe.")
@@ -2009,6 +2020,18 @@ class Handler(BaseHTTPRequestHandler):
             con.execute("INSERT OR IGNORE INTO tarefa_etiqueta VALUES (?,?)", (tid, eid))
         return limpos
 
+    # A pilha (GET /pilha, POST /pilha/mover e /pilha/proxima) e a lista/info de anexos rodam no api/ (Rust).
+    # Aqui ficam o esquema (migração 23) e o que liga a pilha às tarefas e aos pedidos de fluxo.
+
+    def notificar_interno(self, _q: dict) -> None:
+        """Só o token mestre: o api/ (Rust) escreveu no banco e pede para acordar o SSE."""
+        with conectar() as con:
+            quem = identificar(self.headers, con, self.command)
+        if not (quem.mestre and quem.admin and not quem.via_cookie):
+            raise ErroHttp(403, "proibido", "Só o serviço interno.")
+        notificar()
+        self._vazio()
+
     def criar_tarefa(self, _q: dict) -> None:
         c = self._corpo()
         sala = validar_sala(c.get("sala"))
@@ -2022,6 +2045,8 @@ class Handler(BaseHTTPRequestHandler):
                  por, agora, agora, v.get("prazo"), v["prioridade"], v.get("estimativa"), v.get("ordem")),
             )
             tid = cur.lastrowid
+            if c.get("topo") and v.get("responsavel"):  # urgente: entra no topo da pilha do responsável
+                con.execute("UPDATE tarefa SET pilha=? WHERE id=?", (posicao_na_pilha(con, v["responsavel"], True), tid))
             if c.get("etiquetas"):
                 self._definir_etiquetas(con, sala, tid, c["etiquetas"])
             registrar_atividade(con, tid, por, "criada", None, v["titulo"])
@@ -2048,6 +2073,8 @@ class Handler(BaseHTTPRequestHandler):
             if mudancas:
                 sets = ", ".join(f"{k}=?" for k in mudancas)
                 con.execute(f"UPDATE tarefa SET {sets}, atualizado=? WHERE id=?", [*mudancas.values(), time.time(), tid])
+                if "responsavel" in mudancas:  # a posição era da pilha antiga: entra no fim da nova
+                    con.execute("UPDATE tarefa SET pilha=NULL WHERE id=?", (tid,))
             else:
                 con.execute("UPDATE tarefa SET atualizado=? WHERE id=?", (time.time(), tid))
             for campo, novo in mudancas.items():
@@ -2410,7 +2437,7 @@ class Handler(BaseHTTPRequestHandler):
     def fatos(self, q: dict) -> None:
         """Busca nos fatos da sala: `q` (texto livre, FTS), `sujeito` (exato), `historico=1` inclui superados."""
         sala = validar_sala(q.get("sala"))
-        limite = min(max(int(q.get("limite") or 10), 1), 50)
+        limite = min(max(int(q.get("limite") or 10), 1), FATOS_LIMITE_MAX)
         filtro, args = ["f.sala=?"], [sala]
         if q.get("historico") != "1":
             filtro.append("f.estado='vigente'")
@@ -3073,6 +3100,7 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT id, sala, de, agente, nome, versao FROM fluxo_pedido WHERE estado='pendente' AND expira<?",
                 (agora,)).fetchall():
             con.execute("UPDATE fluxo_pedido SET estado='expirado', atualizado=? WHERE id=?", (agora, pid))
+            sincronizar_tarefa_do_pedido(con, pid, "expirado", "sem resposta no prazo", "relay")
             mensagem_sistema(con, sala, f"⌛ O pedido [[pedido:{pid}]] de **{de}** para **{agente}** "
                                         f"(`{nome}@{versao}`) expirou sem resposta.")
 
@@ -3086,8 +3114,22 @@ class Handler(BaseHTTPRequestHandler):
         return p
 
     def pedir_fluxo(self, _q: dict) -> None:
-        """Cria o pedido (seção 5/12). O executor do `agente` decide se roda; aqui só se checa o básico."""
+        """Cria o pedido (seção 5/12). O executor do `agente` decide se roda; aqui só se checa o básico.
+        Vira também uma tarefa na pilha do agente (docs/PLANO-PILHA.md, 5.1)."""
+        self._pedir(self._corpo(), None)
+
+    def tarefa_por_fluxo(self, tid: int) -> None:
+        """Roda uma tarefa existente por um fluxo (PLANO-PILHA, 5.3): o pedido nasce ligado a ela."""
         c = self._corpo()
+        with conectar() as con:
+            t = self._tarefa(con, tid)
+            if con.execute("SELECT pedido_id FROM tarefa WHERE id=?", (tid,)).fetchone()[0]:
+                raise ErroHttp(409, "tarefa_com_pedido", "Esta tarefa já acompanha um pedido de fluxo.")
+        if t["status"] == "feito":
+            raise ErroHttp(409, "tarefa_feita", "Tarefa já concluída.")
+        self._pedir({**c, "sala": t["sala"], "agente": c.get("agente") or t["responsavel"]}, tid)
+
+    def _pedir(self, c: dict, tarefa_id: int | None) -> None:
         sala = validar_sala(c.get("sala"))
         agente, nome, versao = str(c.get("agente") or ""), str(c.get("nome") or ""), c.get("versao")
         if not NOME_RE.match(agente):
@@ -3110,6 +3152,9 @@ class Handler(BaseHTTPRequestHandler):
         texto_params = json.dumps(params, ensure_ascii=False, sort_keys=True)
         if len(texto_params) > 4000 or CREDENCIAL_RE.search(texto_params):
             raise ErroHttp(422, "params_recusados", "Parâmetros grandes demais ou com cara de credencial.")
+        prioridade = c.get("prioridade", "nenhuma")
+        if prioridade not in PRIORIDADES:
+            raise ErroHttp(400, "prioridade_invalida", f"prioridade deve ser um de {', '.join(PRIORIDADES)}.")
         correlacao = str(c.get("correlation_id") or secrets.token_hex(16))
         if not re.fullmatch(r"[\w-]{8,64}", correlacao):
             raise ErroHttp(400, "correlacao_invalida", "`correlation_id`: 8–64 caracteres (letras, números, _ -).")
@@ -3137,6 +3182,8 @@ class Handler(BaseHTTPRequestHandler):
             mid = mensagem_sistema(con, sala, f"🔁 **{de}** pediu o fluxo `{nome}@{versao}` a @{agente} [[pedido:{pid}]]")
             con.execute("UPDATE fluxo_pedido SET msg_id=? WHERE id=?", (mid, pid))
             registrar_evento(con, "pedido", sala, pid)
+            ligar_tarefa_ao_pedido(con, pid, tarefa_id, sala, de, agente, nome, versao, params, prioridade,
+                                   bool(c.get("topo")), mid)
             p = self._pedido(con, pid, Quem(None, True))
         notificar()
         self._json(201, p)
@@ -3146,18 +3193,21 @@ class Handler(BaseHTTPRequestHandler):
         filtros, args = [], []
         for campo in ("agente", "de", "estado", "sala"):
             if q.get(campo):
-                filtros.append(f"{campo}=?")
+                filtros.append(f"p.{campo}=?")
                 args.append(q[campo])
-        filtros.append("id>?")
+        filtros.append("p.id>?")
         args.append(int(q.get("depois") or 0))
+        # `ordem=pilha` (executor): a vez é a da pilha do agente, não a de chegada (PLANO-PILHA, 5.4).
+        ordem = f"{ORDEM_PILHA.replace('t.', 'tp.')}, p.id" if q.get("ordem") == "pilha" else "p.id"
+        cols = ", ".join(f"p.{c}" for c in COLS_PEDIDO.split(", "))
         with conectar() as con:
             quem = self._quem(con)
             self._expirar_pedidos(con)
             if not quem.admin:
-                filtros.append("(de=? OR agente=?)")
+                filtros.append("(p.de=? OR p.agente=?)")
                 args += [quem.nome, quem.nome]
-            linhas = con.execute(f"SELECT {COLS_PEDIDO} FROM fluxo_pedido WHERE {' AND '.join(filtros)} "
-                                 f"ORDER BY id LIMIT {LIMITE_PAGINA}", args).fetchall()
+            linhas = con.execute(f"SELECT {cols} FROM fluxo_pedido p LEFT JOIN tarefa tp ON tp.pedido_id=p.id "
+                                 f"WHERE {' AND '.join(filtros)} ORDER BY {ordem} LIMIT {LIMITE_PAGINA}", args).fetchall()
         self._json(200, [pedido_para_json(r) for r in linhas])
 
     def ver_pedido(self, pid: int) -> None:
@@ -3200,6 +3250,7 @@ class Handler(BaseHTTPRequestHandler):
             mensagem_sistema(con, p["sala"], f"{icone} Pedido [[pedido:{pid}]] `{p['nome']}@{p['versao']}` "
                                              f"de **{p['de']}** → **{p['agente']}**: {estado}{resumo}")
             registrar_evento(con, "pedido", p["sala"], pid)
+            sincronizar_tarefa_do_pedido(con, pid, estado, motivo, quem.nome or p[quem_pode])
             p = self._pedido(con, pid, Quem(None, True))
         notificar()
         self._json(200, p)
@@ -3220,6 +3271,68 @@ def pedido_para_json(r: tuple) -> dict:
             "expect_sha256": expect, "params": json.loads(params), "chain": json.loads(cadeia),
             "correlation_id": correlacao, "estado": estado, "resultado": json.loads(resultado) if resultado else None,
             "motivo": motivo, "criado_em": iso(criado), "atualizado_em": iso(atualizado), "expira_em": iso(expira)}
+
+
+# --- Pilha por responsável (docs/PLANO-PILHA.md) ---------------------------
+
+STATUS_PILHA = ("a_fazer", "fazendo", "revisao")
+# Quem está fazendo vem primeiro; depois a posição manual (sem posição = fim), a prioridade e a mais antiga.
+ORDEM_PILHA = ("COALESCE(t.status, '') != 'fazendo', t.pilha IS NULL, t.pilha, CASE t.prioridade "
+               + " ".join(f"WHEN '{p}' THEN {i}" for i, p in enumerate(PRIORIDADES)) + " END, t.criado")
+# Estado do pedido -> status da tarefa que o acompanha (PLANO-PILHA, 5.2).
+STATUS_DO_PEDIDO = {"pendente": "a_fazer", "aceito": "fazendo", "concluido": "feito", "falhou": "revisao",
+                    "recusado": "feito", "cancelado": "feito", "expirado": "feito"}
+
+
+def posicao_na_pilha(con: sqlite3.Connection, responsavel: str, topo: bool) -> float:
+    """Posição para entrar no topo (menor que todas) ou no fundo (maior que todas) da pilha de alguém."""
+    fn = "MIN" if topo else "MAX"
+    atual = con.execute(f"SELECT {fn}(pilha) FROM tarefa WHERE responsavel=? AND status IN ('a_fazer','fazendo','revisao')",
+                        (responsavel,)).fetchone()[0]
+    if atual is None:
+        return 0.0
+    return atual - 1 if topo else atual + 1
+
+
+def ligar_tarefa_ao_pedido(con: sqlite3.Connection, pid: int, tarefa_id: int | None, sala: str, de: str, agente: str,
+                           nome: str, versao: int, params: dict, prioridade: str, topo: bool, msg_id: int) -> int:
+    """Todo pedido de fluxo vira (ou se liga a) uma tarefa na pilha do agente pedido (PLANO-PILHA, 5.1 e 5.3)."""
+    agora = time.time()
+    pos = posicao_na_pilha(con, agente, topo)
+    if tarefa_id is not None:
+        antes = con.execute("SELECT responsavel FROM tarefa WHERE id=?", (tarefa_id,)).fetchone()[0]
+        con.execute("UPDATE tarefa SET pedido_id=?, responsavel=?, status='a_fazer', pilha=?, atualizado=? WHERE id=?",
+                    (pid, agente, pos, agora, tarefa_id))
+        if antes != agente:
+            registrar_atividade(con, tarefa_id, de, "responsavel", antes, agente)
+        registrar_atividade(con, tarefa_id, de, "pedido", None, f"#{pid} {nome}@{versao}")
+        registrar_evento(con, "tarefa", sala, tarefa_id)
+        return tarefa_id
+    texto_params = "\n".join(f"- `{k}`: {json.dumps(v, ensure_ascii=False)}" for k, v in sorted(params.items()))
+    descricao = f"Pedido de fluxo [[pedido:{pid}]] de **{de}**." + (f"\n\nParâmetros:\n{texto_params}" if texto_params else "")
+    cur = con.execute(
+        f"INSERT INTO tarefa ({COLS_TAREFA.replace('id, ', '', 1)}, pilha, pedido_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sala, f"🔁 fluxo {nome}@{versao} (de {de})"[:200], descricao, "a_fazer", agente, None, msg_id, de, agora, agora,
+         None, prioridade, None, None, pos, pid))
+    tid = cur.lastrowid
+    registrar_atividade(con, tid, de, "criada", None, f"pedido #{pid}")
+    registrar_evento(con, "tarefa", sala, tid)
+    return tid
+
+
+def sincronizar_tarefa_do_pedido(con: sqlite3.Connection, pid: int, estado: str, motivo: str, quem: str) -> None:
+    """Leva o estado do pedido para a tarefa ligada, na mesma transação (PLANO-PILHA, 5.2). Sem mensagem extra:
+    o pedido já anuncia na sala."""
+    linha = con.execute("SELECT id, sala, status FROM tarefa WHERE pedido_id=?", (pid,)).fetchone()
+    if not linha:
+        return
+    tid, sala, antes = linha
+    novo = STATUS_DO_PEDIDO[estado]
+    if novo != antes:
+        con.execute("UPDATE tarefa SET status=?, atualizado=? WHERE id=?", (novo, time.time(), tid))
+        registrar_atividade(con, tid, quem, "status", antes, novo)
+    registrar_atividade(con, tid, quem, "pedido", None, f"{estado}{': ' + motivo if motivo else ''}"[:300])
+    registrar_evento(con, "tarefa", sala, tid)
 
 
 def marcar_visto_sem_con(nome: str | None) -> None:

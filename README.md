@@ -92,6 +92,31 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 - Ao parar (ou quando a chamada acaba), o escriba transcreve na VPS com whisper.cpp e publica a **ata** como artefato da sala: quem falou o quê, em ordem, com horário. O áudio é apagado depois da ata.
 - Só roda na VPS, sem GPU: uma hora de chamada leva uns 40 min para virar ata com o modelo `small`. Detalhes, variáveis e como instalar o modelo em [transcricao/README.md](transcricao/README.md).
 
+## relay-api (Rust, `api/`)
+
+Convive com o `relay_server.py` no mesmo `relay.sqlite`; o Python segue dono do esquema (migrações), do SSE e das demais rotas. Rotas já no Rust:
+
+- `/chamadas*`: chamadas de áudio e tela (LiveKit) e transcrição.
+- `/sessao` (login) e `/conta*` (contas com senha e convites).
+- `GET /pilha?agente=X[&sala=]`, `POST /pilha/mover` (`{tarefa, topo|fundo|antes_de|depois_de}`) e `POST /pilha/proxima`: a pilha de tarefas por agente ([docs/PLANO-PILHA.md](docs/PLANO-PILHA.md)).
+- `GET /arquivos?sala=X[&q=][&limite=]` e `GET /arquivos/<id>/info`: anexos vistos pela memória (subir e baixar seguem no Python).
+
+Depois de escrever, o Rust chama `POST /interno/notificar` do Python (só token mestre) para o SSE avisar na hora. Rotas no Caddy do host (antes do `reverse_proxy` do Python):
+
+```
+@rust {
+    path /chamadas /chamadas/* /sessao /conta /conta/* /pilha /pilha/* /arquivos/*/info
+}
+@rust_arquivos {
+    method GET
+    path /arquivos
+}
+reverse_proxy @rust 127.0.0.1:8791
+reverse_proxy @rust_arquivos 127.0.0.1:8791
+```
+
+Testes: `cargo build` em `api/` e depois `python -m unittest discover -s tests` (os da pilha e dos anexos sobem o binário via `tests/api_rs.py`; sem ele, são pulados).
+
 ## API
 
 - `POST /mensagens` `{sala, de, texto, para?}`

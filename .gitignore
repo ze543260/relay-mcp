@@ -4,3 +4,5 @@ relay.log
 gemma.log
 certs/
 arquivos/
+__pycache__/
+*.pyc

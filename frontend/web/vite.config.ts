@@ -24,6 +24,10 @@ export default defineConfig({
       "/sessao": { target: process.env.RELAY_DEV_API_RS ? API_RS : API, changeOrigin: true },
       // Contas com senha e convites: só existem no Rust.
       "/conta": { target: API_RS, changeOrigin: true },
+      "/pilha": { target: API_RS, changeOrigin: true },
+      // Só leitura dos anexos (lista da sala e info). Subir e baixar seguem no Python.
+      "^/arquivos/[^/]+/info": { target: API_RS, changeOrigin: true },
+      "^/arquivos(\\?.*)?$": { target: API_RS, changeOrigin: true },
       "/lk": { target: LIVEKIT, ws: true, changeOrigin: true, rewrite: (p) => p.replace(/^\/lk/, "") },
       ...Object.fromEntries(rotasApi.map((rota) => [rota, { target: API, changeOrigin: true }])),
     },

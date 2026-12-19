@@ -33,6 +33,7 @@ fn titulo(status: StatusCode) -> &'static str {
         401 => "Não autenticado",
         403 => "Proibido",
         404 => "Não encontrado",
+        409 => "Conflito",
         413 => "Grande demais",
         429 => "Muitas tentativas",
         502 => "Serviço indisponível",

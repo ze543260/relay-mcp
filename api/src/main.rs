@@ -1,16 +1,20 @@
 //! relay-api: o pedaço do relay que já roda em Rust.
 //!
 //! Convive com o relay_server.py: o proxy (Caddy na VPS, Vite em dev) manda para cá só as rotas já migradas
-//! (hoje: `/chamadas*`, o login `/sessao` e as contas com senha `/conta*`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
+//! (hoje: `/chamadas*`, o login `/sessao`, as contas com senha `/conta*`, `/pilha*`, `GET /arquivos` e
+//! `GET /arquivos/{id}/info`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
 //! cookie valem igual nos dois. Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
 
+mod arquivos;
 mod auth;
 mod chamadas;
+mod comum;
 mod contas;
 mod correio;
 mod email;
 mod erro;
 mod livekit;
+mod pilha;
 mod sessao;
 
 use std::net::SocketAddr;
@@ -60,6 +64,15 @@ impl Estado {
         if r.status().is_success() { Ok(()) } else { Err(format!("escriba respondeu {}", r.status())) }
     }
 
+    /// Acorda o SSE do relay_server.py depois de uma escrita feita aqui (o evento já está no banco; sem isto,
+    /// chegaria na próxima volta do SSE, em até 15 s).
+    pub async fn notificar(&self) {
+        let Some(base) = &self.relay_py else { return };
+        if let Err(e) = self.http.post(format!("{base}/interno/notificar")).bearer_auth(&self.token_mestre).send().await {
+            tracing::warn!("notificar o relay: {e}");
+        }
+    }
+
     pub async fn avisar_sala(&self, sala: &str, texto: &str) {
         let Some(base) = &self.relay_py else { return };
         let corpo = json!({ "sala": sala, "de": "relay", "texto": texto });
@@ -101,6 +114,11 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/conta/convites", post(contas::convidar).get(contas::listar_convites))
         .route("/conta/convites/{id}", delete(contas::cancelar_convite))
         .route("/conta/contas", get(contas::listar_contas))
+        .route("/pilha", get(pilha::ver))
+        .route("/pilha/mover", post(pilha::mover))
+        .route("/pilha/proxima", post(pilha::proxima))
+        .route("/arquivos", get(arquivos::da_sala))
+        .route("/arquivos/{id}/info", get(arquivos::info))
         .fallback(|m: axum::http::Method, u: axum::http::Uri| async move {
             ErroHttp::novo(axum::http::StatusCode::NOT_FOUND, "rota", format!("Rota {m} {} não existe.", u.path()))
         })
@@ -144,7 +162,7 @@ async fn main() {
         http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),
     });
     if !estado.db.exists() {
-        eprintln!("banco não encontrado: {} (o relay_server.py cria e migra; este serviço só lê)", estado.db.display());
+        eprintln!("banco não encontrado: {} (o relay_server.py cria e migra o esquema)", estado.db.display());
         std::process::exit(2);
     }
     if let Err(e) = contas::migrar(&estado.db) {
