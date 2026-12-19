@@ -3,7 +3,7 @@ import { Navigate, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // cmdk + Dialog só quando a paleta abre pela primeira vez.
-const Quadro = lazy(() => import("@/features/equipe/Quadro"));
+const Quadro = lazy(() => import("@/features/jira/QuadroJira"));
 const Memoria = lazy(() => import("@/features/memoria/Memoria"));
 const Artefatos = lazy(() => import("@/features/artefatos/Artefatos"));
 const PainelArtefato = lazy(() => import("@/features/artefatos/PainelArtefato"));

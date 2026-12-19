@@ -12,6 +12,7 @@ export interface ConfigJira {
 
 export interface Ticket {
   chave: string;
+  status_id?: string;
   titulo: string;
   status: string;
   /** Categoria fixa do Jira (o nome do status é traduzido e muda por fluxo). */
@@ -98,4 +99,62 @@ export function useIrParaSalaTicket() {
   const navegar = useNavigate();
   const ir = (chave: string) => abrir.mutate(chave, { onSuccess: (r) => void navegar({ to: "/s/$sala", params: { sala: r.sala } }) });
   return { ir, abrindo: abrir.isPending ? abrir.variables : null };
+}
+
+export interface ColunaJira {
+  /** Id do primeiro status da coluna: é o que se manda para mover. */
+  id: string;
+  nome: string;
+  categoria: Ticket["categoria"];
+  tickets: Ticket[];
+}
+
+export interface QuadroJira {
+  board: number;
+  nome: string;
+  site: string;
+  sprint: { id: number; nome: string; inicio: string | null; fim: string | null; objetivo: string } | null;
+  colunas: ColunaJira[];
+}
+
+const CHAVE_QUADRO = ["jira", "quadro"] as const;
+
+export const useQuadroJira = (ligado: boolean) => useQuery({
+  queryKey: CHAVE_QUADRO,
+  queryFn: ({ signal }) => api<QuadroJira>("/jira/quadro", { sinal: signal }),
+  enabled: ligado,
+  refetchInterval: 60_000,
+  staleTime: 20_000,
+});
+
+/** Leva o cartão para a coluna antes da resposta (otimista); se o Jira recusar, volta e avisa. */
+export function moverNoQuadro(q: QuadroJira, chave: string, coluna: string): QuadroJira {
+  const ticket = q.colunas.flatMap((c) => c.tickets).find((t) => t.chave === chave);
+  const destino = q.colunas.find((c) => c.id === coluna);
+  if (!ticket || !destino) return q;
+  const movido: Ticket = { ...ticket, status: destino.nome, categoria: destino.categoria, status_id: destino.id };
+  return { ...q, colunas: q.colunas.map((c) => ({
+    ...c,
+    tickets: c.id === coluna ? [movido, ...c.tickets.filter((t) => t.chave !== chave)] : c.tickets.filter((t) => t.chave !== chave),
+  })) };
+}
+
+export function useMoverTicket() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ chave, coluna }: { chave: string; coluna: string }) =>
+      api<Ticket>(`/jira/tickets/${encodeURIComponent(chave)}/mover`, { metodo: "POST", corpo: { coluna } }),
+    onMutate: async ({ chave, coluna }) => {
+      await qc.cancelQueries({ queryKey: CHAVE_QUADRO });
+      const antes = qc.getQueryData<QuadroJira>(CHAVE_QUADRO);
+      if (antes) qc.setQueryData(CHAVE_QUADRO, moverNoQuadro(antes, chave, coluna));
+      return { antes };
+    },
+    onError: (e, _v, ctx) => {
+      if (ctx?.antes) qc.setQueryData(CHAVE_QUADRO, ctx.antes);
+      avisar("erro", traduzirErro(e).mensagem);
+    },
+    onSuccess: (t) => qc.setQueryData(["jira", "ticket", t.chave], t),
+    onSettled: () => qc.invalidateQueries({ queryKey: CHAVE_QUADRO }),
+  });
 }

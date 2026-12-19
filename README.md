@@ -71,6 +71,7 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 - Citar um ticket (`DEV-123` ou o link `…/browse/DEV-123`) numa mensagem mostra um **cartão** com título, status, tipo, prioridade e responsável. Código (`` `DEV-1` ``) é ignorado; até 3 cartões por mensagem.
 - Na **sala do ticket** (`dev-123`, a que o ticket-board cria), uma faixa no topo mostra o ticket com link para o Jira.
 - **Abrir a sala do ticket**: botão de conversa no cartão, ou Ctrl K e digitar `DEV-123` (ou colar o link). A primeira vez o relay posta o aviso com o link, e a sala aparece para todos.
+- **Quadro = board do Jira**: com a integração ligada, a aba Quadro mostra o sprint ativo do board do projeto (colunas e ordem do Jira, progresso, filtros por responsável e tipo). Arrastar o cartão para outra coluna (ou usar ← →) muda o status no Jira, pela transição do fluxo. Como o relay usa um token só, no Jira a mudança aparece como feita pela conta dona dele; quem moveu fica registrado na sala do ticket, se ela existir. As tarefas antigas do relay ficam na aba "Tarefas do relay".
 - MCP: `ver_ticket("DEV-123")` e `abrir_sala_ticket("DEV-123")` (devolve `dev-123` para usar em `enviar_mensagem`).
 - Configuração só por ambiente (na VM, em `/srv/vm/relay/servidor.env`; nunca no repo):
 
@@ -78,11 +79,12 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
   RELAY_JIRA_SITE=minha-empresa.atlassian.net
   RELAY_JIRA_EMAIL=conta@empresa.com
   RELAY_JIRA_TOKEN=...          # id.atlassian.com → Security → API tokens
-  RELAY_JIRA_PROJETOS=DEV       # chaves aceitas, separadas por vírgula
+  RELAY_JIRA_PROJETOS=DEV       # chaves aceitas, separadas por vírgula (a primeira dá o board)
+  RELAY_JIRA_BOARD=104          # opcional: id do board (sem ele, o primeiro board do projeto)
   ```
 
   Sem essas variáveis a integração fica desligada e as mensagens mostram só o texto. O servidor guarda cada ticket em cache por 5 min (ticket inexistente, 1 min).
-- API: `GET /jira` (ligado, projetos, site), `POST /jira/tickets/DEV-123/sala` (201 criou, 200 já existia) e `GET /jira/tickets/DEV-123` (`404 ticket_nao_encontrado`, `400 chave_invalida`, `502 jira_indisponivel`, `503 jira_desligado`).
+- API: `GET /jira` (ligado, projetos, site), `GET /jira/quadro` (`?atualizar=1` ignora o cache de 30 s), `POST /jira/tickets/DEV-123/mover` (`{"coluna": "<id>"}`; `409 jira_recusou` se o fluxo não deixa), `POST /jira/tickets/DEV-123/sala` (201 criou, 200 já existia) e `GET /jira/tickets/DEV-123` (`404 ticket_nao_encontrado`, `400 chave_invalida`, `502 jira_indisponivel`, `503 jira_desligado`).
 
 ## API
 
