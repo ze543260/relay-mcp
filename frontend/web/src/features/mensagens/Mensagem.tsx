@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { ListaAnexos } from "./Anexos";
+import { TicketsDaMensagem } from "@/features/jira/CartaoTicket";
 import { cn } from "@/lib/utils";
 import type { Mensagem as TMensagem } from "@/shared/api/tipos";
 import { corDe, ehIa, horaDe, instanteDe, resumo, siglaDe } from "@/shared/lib/formato";
@@ -181,6 +182,7 @@ export const Mensagem = memo(function Mensagem(props: Props) {
             </Suspense>
           </div>
         )}
+        {editando === null && confirmada && <TicketsDaMensagem texto={m.texto} alinharFim={minha} />}
         {m.anexos && m.anexos.length > 0 && <ListaAnexos anexos={m.anexos} />}
         {estado === "erro" && (
           <div className="mt-1 flex gap-1">
