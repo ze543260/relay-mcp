@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ticketDaSala, ticketsNoTexto, type ConfigJira } from "./api";
+import { moverNoQuadro, ticketDaSala, ticketsNoTexto, type ConfigJira, type QuadroJira, type Ticket } from "./api";
 
 const cfg: ConfigJira = { ligado: true, projetos: ["DEV", "OPS"], site: "https://exemplo.atlassian.net" };
 
@@ -24,5 +24,23 @@ describe("ticketDaSala", () => {
     expect(ticketDaSala("geral", cfg)).toBeNull();
     expect(ticketDaSala("abc-1", cfg)).toBeNull();
     expect(ticketDaSala("dev-123", { ...cfg, ligado: false })).toBeNull();
+  });
+});
+
+describe("moverNoQuadro", () => {
+  const tk = (chave: string): Ticket => ({ chave, titulo: chave, status: "Tarefas pendentes", categoria: "new", tipo: "Bug",
+    prioridade: "", responsavel: "", atualizado: "", url: "" });
+  const q: QuadroJira = { board: 1, nome: "", site: "", sprint: null, colunas: [
+    { id: "1", nome: "Tarefas pendentes", categoria: "new", tickets: [tk("DEV-1"), tk("DEV-2")] },
+    { id: "2", nome: "Concluído", categoria: "done", tickets: [tk("DEV-3")] }] };
+
+  it("leva o cartão para o topo da coluna de destino com o status dela", () => {
+    const r = moverNoQuadro(q, "DEV-2", "2");
+    expect(r.colunas.map((c) => c.tickets.map((t) => t.chave))).toEqual([["DEV-1"], ["DEV-2", "DEV-3"]]);
+    expect(r.colunas[1]!.tickets[0]).toMatchObject({ status: "Concluído", categoria: "done", status_id: "2" });
+  });
+  it("não mexe se o ticket ou a coluna não existem", () => {
+    expect(moverNoQuadro(q, "DEV-9", "2")).toBe(q);
+    expect(moverNoQuadro(q, "DEV-1", "9")).toBe(q);
   });
 });

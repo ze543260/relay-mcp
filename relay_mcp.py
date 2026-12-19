@@ -353,6 +353,27 @@ def _fmt_tarefa(t: dict) -> str:
     return f"#{t['id']} [{t['status']}] {t['titulo']}{resp}" + (f" ({', '.join(extras)})" if extras else "")
 
 
+def _fmt_ticket(t: dict) -> str:
+    return (f"{t['chave']} [{t['status']}] {t['titulo']} · {t['tipo'] or '?'} · {t['prioridade'] or 'sem prioridade'}"
+            f" · {t['responsavel'] or 'sem responsável'}\n{t['url']}")
+
+
+@mcp.tool()
+async def ver_ticket(chave: str) -> str:
+    """Um ticket do Jira da equipe (só leitura): status, tipo, prioridade, responsável e link. Ex.: `DEV-284`."""
+    t = await asyncio.to_thread(_req, "GET", f"/jira/tickets/{quote(chave.strip(), safe='')}")
+    return _fmt_ticket(t)
+
+
+@mcp.tool()
+async def abrir_sala_ticket(chave: str) -> str:
+    """Abre (ou reaproveita) a sala do ticket do Jira, `dev-284` para `DEV-284`, e devolve o nome dela. Na primeira
+    vez o relay posta o aviso com o link; depois é só usar `enviar_mensagem(sala=...)` lá."""
+    r = await asyncio.to_thread(_req, "POST", f"/jira/tickets/{quote(chave.strip(), safe='')}/sala", {})
+    estado = "criada" if r["criada"] else "já existia"
+    return f"sala {r['sala']} ({estado})\n{_fmt_ticket(r['ticket'])}"
+
+
 @mcp.tool()
 async def listar_tarefas(sala: str = SALA, status: str | None = None, minhas: bool = False,
                          prioridade: str | None = None, etiqueta: str | None = None, busca: str | None = None) -> str:

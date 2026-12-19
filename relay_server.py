@@ -986,6 +986,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "/fluxos/pedidos"): self.pedidos_fluxo,
                 ("POST", "/fluxos/pedidos"): self.pedir_fluxo,
                 ("GET", "/jira"): self.jira_config,
+                ("GET", "/jira/quadro"): self.jira_quadro,
             }
             if (metodo, caminho) in rotas:
                 return rotas[(metodo, caminho)](q)
@@ -1054,9 +1055,11 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/fluxos/([a-z][a-z0-9-]{0,47})", caminho)
             if m and metodo == "GET":
                 return self.ver_fluxo(m.group(1), q)
-            m = re.fullmatch(r"/jira/tickets/([^/]+)", caminho)
-            if m and metodo == "GET":
+            m = re.fullmatch(r"/jira/tickets/([^/]+)(?:/(sala|mover))?", caminho)
+            if m and metodo == "GET" and not m.group(2):
                 return self.jira_ticket(unquote(m.group(1)))
+            if m and metodo == "POST" and m.group(2):
+                return (self.jira_abrir_sala if m.group(2) == "sala" else self.jira_mover)(unquote(m.group(1)))
             m = re.fullmatch(r"/sprints/(\d+)", caminho)
             if m and metodo == "PATCH":
                 return self.alterar_sprint(int(m.group(1)))
@@ -1179,21 +1182,81 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ligado": False, "projetos": [], "site": None})
         self._json(200, {"ligado": True, "projetos": JIRA.projetos, "site": JIRA.site})
 
+    @staticmethod
+    def _jira() -> relay_jira.Jira:
+        if JIRA is None:
+            raise ErroHttp(503, "jira_desligado", "Integração com o Jira não configurada neste relay.")
+        return JIRA
+
+    def _chave_jira(self, chave: str) -> str:
+        jira = self._jira()
+        valida = jira.chave_valida(chave)
+        if not valida:
+            raise ErroHttp(400, "chave_invalida", f"Chave de ticket inválida ou fora dos projetos: {', '.join(jira.projetos)}.")
+        return valida
+
+    @staticmethod
+    def _chamar_jira(fn, *args):  # noqa: ANN001, ANN205 — traduz as exceções do Jira para problem+json
+        try:
+            return fn(*args)
+        except relay_jira.JiraIndisponivel as e:
+            raise ErroHttp(502, "jira_indisponivel", str(e)) from None
+        except relay_jira.JiraRecusou as e:
+            raise ErroHttp(409, "jira_recusou", str(e)) from None
+
+    def _ticket_jira(self, chave: str) -> dict:
+        valida = self._chave_jira(chave)
+        ticket = self._chamar_jira(self._jira().ticket, valida)
+        if ticket is None:
+            raise ErroHttp(404, "ticket_nao_encontrado", f"{valida} não existe ou não é visível para o relay.")
+        return ticket
+
     def jira_ticket(self, chave: str) -> None:
         with conectar() as con:
             self._quem(con)
-        if JIRA is None:
-            raise ErroHttp(503, "jira_desligado", "Integração com o Jira não configurada neste relay.")
-        valida = JIRA.chave_valida(chave)
-        if not valida:
-            raise ErroHttp(400, "chave_invalida", f"Chave de ticket inválida ou fora dos projetos: {', '.join(JIRA.projetos)}.")
-        try:
-            ticket = JIRA.ticket(valida)
-        except relay_jira.JiraIndisponivel as e:
-            raise ErroHttp(502, "jira_indisponivel", str(e)) from None
-        if ticket is None:
-            raise ErroHttp(404, "ticket_nao_encontrado", f"{valida} não existe ou não é visível para o relay.")
-        self._json(200, ticket, {"Cache-Control": "private, max-age=60"})
+        self._json(200, self._ticket_jira(chave), {"Cache-Control": "private, max-age=60"})
+
+    def jira_quadro(self, q: dict) -> None:
+        """Board do sprint ativo do Jira (o Quadro do relay mostra isto quando a integração está ligada)."""
+        with conectar() as con:
+            self._quem(con)
+        self._json(200, self._chamar_jira(self._jira().quadro, q.get("atualizar") == "1"))
+
+    def jira_mover(self, chave: str) -> None:
+        """Muda o status no Jira (com o token do relay, então lá aparece como a conta dele). Quem moveu fica
+        registrado na sala do ticket, se ela existir."""
+        corpo = self._corpo()
+        with conectar() as con:
+            quem = self._quem(con)
+        valida = self._chave_jira(chave)
+        coluna = str(corpo.get("coluna", "")).strip()
+        if not coluna:
+            raise ErroHttp(400, "coluna_invalida", "Informe a coluna de destino (`coluna`, id do status).")
+        antes = self._chamar_jira(self._jira().ticket, valida)
+        ticket = self._chamar_jira(self._jira().mover, valida, coluna)
+        sala = valida.lower()
+        if antes and antes["status"] != ticket["status"]:
+            with conectar() as con:
+                if con.execute("SELECT 1 FROM msg WHERE sala=? LIMIT 1", (sala,)).fetchone():
+                    mensagem_sistema(con, sala, f"🎫 **{quem.nome or 'alguém'}** moveu {valida}: {antes['status']} → **{ticket['status']}**")
+                    notificar()
+        self._json(200, ticket)
+
+    def jira_abrir_sala(self, chave: str) -> None:
+        """Sala do ticket (`dev-123`, o mesmo nome que o ticket-board usa). Idempotente: só a primeira vez
+        grava o aviso do relay, que é o que faz a sala existir e aparecer para todos."""
+        with conectar() as con:
+            quem = self._quem(con)
+        ticket = self._ticket_jira(chave)  # fora do banco: pode levar segundos no Jira
+        sala = ticket["chave"].lower()
+        with conectar() as con:
+            criada = con.execute("SELECT 1 FROM msg WHERE sala=? LIMIT 1", (sala,)).fetchone() is None
+            if criada:
+                por = quem.nome or "alguém"
+                mensagem_sistema(con, sala, f"🎫 **{por}** abriu a sala do ticket [{ticket['chave']}]({ticket['url']}): {ticket['titulo']}")
+        if criada:
+            notificar()
+        self._json(201 if criada else 200, {"sala": sala, "criada": criada, "ticket": ticket})
 
     # salas e agentes
 

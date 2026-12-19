@@ -1,7 +1,8 @@
-import { ExternalLinkIcon, TicketIcon } from "lucide-react";
+import { ExternalLinkIcon, LoaderIcon, MessagesSquareIcon, TicketIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { textos } from "@/shared/lib/textos";
-import { ticketDaSala, ticketsNoTexto, useConfigJira, useTicket, type Ticket } from "./api";
+import { ticketDaSala, ticketsNoTexto, useConfigJira, useIrParaSalaTicket, useTicket, type Ticket } from "./api";
 
 const t = textos.jira;
 
@@ -26,23 +27,30 @@ const detalhes = (tk: Ticket) => [tk.tipo, tk.prioridade, tk.responsavel || t.se
 /** Um ticket citado na mensagem. Some (fica só o texto/link) se não existe, é de outro projeto ou o Jira falhou. */
 function CartaoTicket({ chave }: { chave: string }) {
   const { data: tk, isPending, isError } = useTicket(chave);
+  const { ir, abrindo } = useIrParaSalaTicket();
   if (isError) return null;
   if (isPending || !tk) {
-    return <div aria-hidden className="h-[52px] w-full max-w-[420px] animate-pulse rounded-lg border bg-superficie/60" />;
+    return <div aria-hidden className="h-[52px] w-full max-w-[460px] animate-pulse rounded-lg border bg-superficie/60" />;
   }
   return (
-    <a href={tk.url} target="_blank" rel="noopener noreferrer" aria-label={t.abrir(tk.chave, tk.titulo, tk.status)}
-      className="group/tk flex w-full max-w-[420px] items-center gap-3 rounded-lg border bg-superficie/60 px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
-      <TicketIcon aria-hidden className="size-4 flex-none text-primary" />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2 text-[13px]">
-          <span className="flex-none font-mono text-[12px] whitespace-nowrap text-muted-foreground">{tk.chave}</span>
-          <span className="truncate font-medium text-foreground">{tk.titulo}</span>
+    <div className="flex w-full max-w-[460px] items-center gap-1 rounded-lg border bg-superficie/60 pr-1.5">
+      <a href={tk.url} target="_blank" rel="noopener noreferrer" aria-label={t.abrir(tk.chave, tk.titulo, tk.status)}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-l-lg px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+        <TicketIcon aria-hidden className="size-4 flex-none text-primary" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-[13px]">
+            <span className="flex-none font-mono text-[12px] whitespace-nowrap text-muted-foreground">{tk.chave}</span>
+            <span className="truncate font-medium text-foreground">{tk.titulo}</span>
+          </span>
+          <span className="block truncate text-[11.5px] text-muted-foreground">{detalhes(tk)}</span>
         </span>
-        <span className="block truncate text-[11.5px] text-muted-foreground">{detalhes(tk)}</span>
-      </span>
-      <Selo ticket={tk} />
-    </a>
+        <Selo ticket={tk} />
+      </a>
+      <Button size="icon-sm" variant="ghost" aria-label={t.abrirSala(tk.chave)} title={t.abrirSala(tk.chave)}
+        disabled={abrindo === tk.chave} onClick={() => ir(tk.chave)}>
+        {abrindo === tk.chave ? <LoaderIcon className="animate-spin" /> : <MessagesSquareIcon />}
+      </Button>
+    </div>
   );
 }
 
