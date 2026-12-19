@@ -22,7 +22,7 @@ services:
       LIVEKIT_URL: http://127.0.0.1:7880
       LIVEKIT_URL_PUBLICA: /lk
       RELAY_PY_URL: http://100.112.90.56:8790
-      RELAY_ESCRIBA_URL: http://127.0.0.1:8792
+      RELAY_ESCRIBA_URL: http://127.0.0.1:8794
       TZ: America/Sao_Paulo
     volumes: [./relay/dados:/dados]
     # Rede do host: fala com o LiveKit em 127.0.0.1 e o Caddy (no host) chega em 127.0.0.1:8791.
@@ -52,7 +52,7 @@ services:
     environment:
       LIVEKIT_URL: ws://127.0.0.1:7880
       RELAY_PY_URL: http://100.112.90.56:8790
-      ESCRIBA_ENDERECO: 127.0.0.1:8792
+      ESCRIBA_ENDERECO: 127.0.0.1:8794
       ESCRIBA_MODELO: ggml-small-q5_1.bin
       ESCRIBA_THREADS: "3"
       TZ: America/Sao_Paulo

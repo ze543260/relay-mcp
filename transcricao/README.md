@@ -51,7 +51,7 @@ O VAD (silero) é opcional; sem ele o Whisper alucina mais em trechos com ruído
 | `LIVEKIT_URL` | `ws://127.0.0.1:7880` | |
 | `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | | de `/srv/vm/livekit/livekit.env` |
 | `RELAY_PY_URL`, `RELAY_TOKEN` | | onde publicar a ata; o token também protege `/entrar` |
-| `ESCRIBA_ENDERECO` | `127.0.0.1:8792` | só local; o relay-api usa `RELAY_ESCRIBA_URL` |
+| `ESCRIBA_ENDERECO` | `127.0.0.1:8794` | só local; o relay-api usa `RELAY_ESCRIBA_URL`. A 8792 da VPS é do túnel `tunel-sala-vps` |
 | `ESCRIBA_DADOS` | `/dados` | áudio enquanto a ata não sai |
 | `ESCRIBA_MODELOS`, `ESCRIBA_MODELO` | `/modelos`, `ggml-small-q5_1.bin` | |
 | `ESCRIBA_VAD` | `ggml-silero-v5.1.2.bin` | ignorado se o arquivo não existir |
