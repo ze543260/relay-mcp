@@ -38,6 +38,7 @@ import { AbrirArtefatoContexto } from "@/features/artefatos/api";
 import { useMeuStatus, useOcioso } from "@/features/presenca/status";
 import { AbrirPerfilContexto } from "@/features/perfil/api";
 import { BotaoChamada, FaixaChamada } from "@/features/chamadas/Chamada";
+import { FaixaTicket } from "@/features/jira/CartaoTicket";
 
 export function RotaSala() {
   const { sala } = rotaSala.useParams();
@@ -270,6 +271,7 @@ export function RotaSala() {
           </DropdownMenu>
         </header>
         <FaixaChamada salaAtual={sala} />
+        <FaixaTicket sala={sala} />
         {reuniaoAtiva && <Suspense fallback={null}><FaixaReuniao sala={sala} eu={nome} admin={admin} /></Suspense>}
         {novaReuniao && (
           <Suspense fallback={null}>

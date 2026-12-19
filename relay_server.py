@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import relay_fluxos
+import relay_jira
 
 TOKEN_ADMIN = os.environ.get("RELAY_TOKEN", "")
 TLS_PORTAS: set[int] = set()  # portas servidas com TLS (cookie Secure só nelas)
@@ -45,6 +46,7 @@ PAGINA_LEGADA = os.path.join(RAIZ, "frontend", "dashboard.html")
 DB = os.environ.get("RELAY_DB", os.path.join(RAIZ, "relay.sqlite"))
 RETENCAO_DIAS = float(os.environ.get("RELAY_RETENCAO_DIAS", "0"))
 MAX_ESPERAS = int(os.environ.get("RELAY_MAX_ESPERAS", "64"))
+JIRA = relay_jira.Jira.do_ambiente()  # None = integração desligada (sem RELAY_JIRA_*)
 
 TAM_MAX = 64_000
 ARQUIVO_MAX = int(os.environ.get("RELAY_ARQUIVO_MAX_MB", "25")) * 1024 * 1024
@@ -655,7 +657,7 @@ class ErroHttp(Exception):
 
 TITULOS = {400: "Pedido inválido", 401: "Não autenticado", 403: "Proibido", 404: "Não encontrado",
            405: "Método não permitido", 409: "Conflito", 411: "Tamanho obrigatório", 413: "Grande demais",
-           422: "Conteúdo recusado", 429: "Muitos pedidos", 503: "Ocupado"}
+           422: "Conteúdo recusado", 429: "Muitos pedidos", 502: "Falha no serviço externo", 503: "Ocupado"}
 
 
 # --- Limite de taxa (token bucket por identidade) --------------------------
@@ -983,6 +985,7 @@ class Handler(BaseHTTPRequestHandler):
                 ("POST", "/fluxos"): self.publicar_fluxo,
                 ("GET", "/fluxos/pedidos"): self.pedidos_fluxo,
                 ("POST", "/fluxos/pedidos"): self.pedir_fluxo,
+                ("GET", "/jira"): self.jira_config,
             }
             if (metodo, caminho) in rotas:
                 return rotas[(metodo, caminho)](q)
@@ -1051,6 +1054,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/fluxos/([a-z][a-z0-9-]{0,47})", caminho)
             if m and metodo == "GET":
                 return self.ver_fluxo(m.group(1), q)
+            m = re.fullmatch(r"/jira/tickets/([^/]+)", caminho)
+            if m and metodo == "GET":
+                return self.jira_ticket(unquote(m.group(1)))
             m = re.fullmatch(r"/sprints/(\d+)", caminho)
             if m and metodo == "PATCH":
                 return self.alterar_sprint(int(m.group(1)))
@@ -1163,6 +1169,31 @@ class Handler(BaseHTTPRequestHandler):
         with conectar() as con:
             quem = self._quem(con)
         self._json(200, {"nome": quem.nome, "admin": quem.admin})
+
+    # jira (só leitura: cartão de ticket na conversa e no topo da sala do ticket)
+
+    def jira_config(self, _q: dict) -> None:
+        with conectar() as con:
+            self._quem(con)
+        if JIRA is None:
+            return self._json(200, {"ligado": False, "projetos": [], "site": None})
+        self._json(200, {"ligado": True, "projetos": JIRA.projetos, "site": JIRA.site})
+
+    def jira_ticket(self, chave: str) -> None:
+        with conectar() as con:
+            self._quem(con)
+        if JIRA is None:
+            raise ErroHttp(503, "jira_desligado", "Integração com o Jira não configurada neste relay.")
+        valida = JIRA.chave_valida(chave)
+        if not valida:
+            raise ErroHttp(400, "chave_invalida", f"Chave de ticket inválida ou fora dos projetos: {', '.join(JIRA.projetos)}.")
+        try:
+            ticket = JIRA.ticket(valida)
+        except relay_jira.JiraIndisponivel as e:
+            raise ErroHttp(502, "jira_indisponivel", str(e)) from None
+        if ticket is None:
+            raise ErroHttp(404, "ticket_nao_encontrado", f"{valida} não existe ou não é visível para o relay.")
+        self._json(200, ticket, {"Cache-Control": "private, max-age=60"})
 
     # salas e agentes
 

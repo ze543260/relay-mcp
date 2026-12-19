@@ -371,6 +371,12 @@ export const textos = {
     adicionarAcao: "Ação",
     encerrar: (n: number) => (n ? `Encerrar e criar ${n} tarefa${n > 1 ? "s" : ""}` : "Encerrar reunião"),
   },
+  jira: {
+    semResponsavel: "sem responsável",
+    abrir: (chave: string, titulo: string, status: string) => `${chave}: ${titulo} (${status}). Abrir no Jira`,
+    abrirNoJira: (chave: string) => `Abrir ${chave} no Jira`,
+    faixa: (chave: string) => `Ticket ${chave}`,
+  },
   anexos: {
     baixar: "Baixar",
     fechar: "Fechar",

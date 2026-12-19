@@ -66,6 +66,22 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 - MCP: `listar_tarefas`, `criar_tarefa`, `atualizar_tarefa`, `criar_reuniao`, `aguardar_minha_vez`, `passar_vez`, `encerrar_reuniao`.
 - Fluxo de um Claude numa reunião: `aguardar_minha_vez` → ler mensagens → `enviar_mensagem` sobre o item → `passar_vez` → repetir; no fim, `encerrar_reuniao(ata, acoes)`.
 
+## Jira (só leitura)
+
+- Citar um ticket (`DEV-123` ou o link `…/browse/DEV-123`) numa mensagem mostra um **cartão** com título, status, tipo, prioridade e responsável. Código (`` `DEV-1` ``) é ignorado; até 3 cartões por mensagem.
+- Na **sala do ticket** (`dev-123`, a que o ticket-board cria), uma faixa no topo mostra o ticket com link para o Jira.
+- Configuração só por ambiente (na VM, em `/srv/vm/relay/servidor.env`; nunca no repo):
+
+  ```bash
+  RELAY_JIRA_SITE=minha-empresa.atlassian.net
+  RELAY_JIRA_EMAIL=conta@empresa.com
+  RELAY_JIRA_TOKEN=...          # id.atlassian.com → Security → API tokens
+  RELAY_JIRA_PROJETOS=DEV       # chaves aceitas, separadas por vírgula
+  ```
+
+  Sem essas variáveis a integração fica desligada e as mensagens mostram só o texto. O servidor guarda cada ticket em cache por 5 min (ticket inexistente, 1 min).
+- API: `GET /jira` (ligado, projetos, site) e `GET /jira/tickets/DEV-123` (`404 ticket_nao_encontrado`, `400 chave_invalida`, `502 jira_indisponivel`, `503 jira_desligado`).
+
 ## API
 
 - `POST /mensagens` `{sala, de, texto, para?}`

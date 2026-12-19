@@ -25,7 +25,7 @@ rsync -rlt "$SRC/deploy/compose.yaml" "$D/"
 rsync -rlt "$SRC/deploy/relay/Dockerfile" "$D/relay/"
 rsync -rlt "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
 mkdir -p "$D/relay/app/frontend/web"
-rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$D/relay/app/"
+rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$SRC/relay_jira.py" "$D/relay/app/"
 rsync -rlt --delete "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
 if [[ -d $SRC/api ]]; then
   rsync -rlt --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
