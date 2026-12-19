@@ -1,13 +1,17 @@
 //! relay-api: o pedaço do relay que já roda em Rust.
 //!
 //! Convive com o relay_server.py: o proxy (Caddy na VPS, Vite em dev) manda para cá só as rotas já migradas
-//! (hoje: `/chamadas*`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
+//! (hoje: `/chamadas*`, o login `/sessao` e as contas com senha `/conta*`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
 //! cookie valem igual nos dois. Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
 
 mod auth;
 mod chamadas;
+mod contas;
+mod correio;
+mod email;
 mod erro;
 mod livekit;
+mod sessao;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -15,10 +19,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::routing::{get, post};
+use axum::http::{header, HeaderValue};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::timeout::TimeoutLayer;
 
 use crate::erro::ErroHttp;
@@ -32,6 +38,13 @@ pub struct Estado {
     pub relay_py: Option<String>,
     /// Chamadas em andamento (para avisar início e fim uma vez só). Some num restart: no pior caso, repete um aviso.
     pub chamadas: Mutex<HashMap<String, chamadas::EmCurso>>,
+    /// Tentativas erradas de login por IP.
+    pub limitador: sessao::Limitador,
+    /// Pedidos que mandam e-mail (senha esquecida) por IP.
+    pub envios: sessao::Limitador,
+    pub correio: correio::Correio,
+    /// Endereço do web nos links dos e-mails (nunca o `Host` do pedido, que o cliente escolhe).
+    pub url_publica: String,
     /// Serviço de transcrição (transcricao/escriba.py), só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
     pub escriba: Option<String>,
     http: reqwest::Client,
@@ -78,10 +91,21 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
         .route("/chamadas/{sala}/transcricao", post(chamadas::transcricao))
         .route("/chamadas/webhook", post(chamadas::webhook))
+        .route("/sessao", post(sessao::entrar).delete(sessao::sair))
+        .route("/conta", get(contas::minha_conta))
+        .route("/conta/senha", post(contas::trocar_senha))
+        .route("/conta/esqueci", post(contas::esqueci))
+        .route("/conta/redefinir", post(contas::redefinir))
+        .route("/conta/convite", post(contas::ver_convite))
+        .route("/conta/convite/aceitar", post(contas::aceitar_convite))
+        .route("/conta/convites", post(contas::convidar).get(contas::listar_convites))
+        .route("/conta/convites/{id}", delete(contas::cancelar_convite))
+        .route("/conta/contas", get(contas::listar_contas))
         .fallback(|m: axum::http::Method, u: axum::http::Uri| async move {
             ErroHttp::novo(axum::http::StatusCode::NOT_FOUND, "rota", format!("Rota {m} {} não existe.", u.path()))
         })
         .layer(RequestBodyLimitLayer::new(16 * 1024))
+        .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(15)))
         .with_state(estado)
 }
@@ -109,6 +133,13 @@ async fn main() {
         livekit_publica: env("LIVEKIT_URL_PUBLICA", "/lk"),
         relay_py: std::env::var("RELAY_PY_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
         chamadas: Mutex::new(HashMap::new()),
+        limitador: sessao::Limitador::padrao(),
+        envios: sessao::Limitador::novo(5, Duration::from_secs(3600), Duration::from_secs(3600)),
+        correio: correio::Correio::do_ambiente().unwrap_or_else(|e| {
+            eprintln!("e-mail: {e}");
+            std::process::exit(2)
+        }),
+        url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
         escriba: std::env::var("RELAY_ESCRIBA_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
         http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),
     });
@@ -116,10 +147,14 @@ async fn main() {
         eprintln!("banco não encontrado: {} (o relay_server.py cria e migra; este serviço só lê)", estado.db.display());
         std::process::exit(2);
     }
+    if let Err(e) = contas::migrar(&estado.db) {
+        eprintln!("criar tabelas de conta: {e}");
+        std::process::exit(2);
+    }
 
     let ouvinte = tokio::net::TcpListener::bind(endereco).await.expect("abrir porta");
     tracing::info!("relay-api em http://{endereco} (LiveKit {})", estado.livekit.url_interna);
-    axum::serve(ouvinte, rotas(estado))
+    axum::serve(ouvinte, rotas(estado).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
