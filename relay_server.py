@@ -967,7 +967,6 @@ class Handler(BaseHTTPRequestHandler):
                 ("PUT", "/status/atividade"): self.marcar_atividade,
                 ("POST", "/agentes"): self.criar_agente,
                 ("POST", "/arquivos"): self.subir_arquivo,
-                ("GET", "/arquivos"): self.arquivos_da_sala,
                 ("POST", "/digitando"): self.marcar_digitando,
                 ("GET", "/leituras"): self.leituras,
                 ("POST", "/leituras"): self.marcar_leitura,
@@ -992,10 +991,8 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "/fluxos"): self.fluxos,
                 ("POST", "/fluxos"): self.publicar_fluxo,
                 ("GET", "/fluxos/pedidos"): self.pedidos_fluxo,
-                ("GET", "/pilha"): self.ver_pilha,
-                ("POST", "/pilha/mover"): self.mover_na_pilha,
-                ("POST", "/pilha/proxima"): self.proxima_da_pilha,
                 ("POST", "/fluxos/pedidos"): self.pedir_fluxo,
+                ("POST", "/interno/notificar"): self.notificar_interno,
                 ("GET", "/jira"): self.jira_config,
                 ("GET", "/jira/quadro"): self.jira_quadro,
             }
@@ -1023,9 +1020,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/agentes/([^/]+)/foto", caminho)
             if m and metodo in ("GET", "PUT", "DELETE"):
                 return {"GET": self.ver_foto, "PUT": self.trocar_foto, "DELETE": self.apagar_foto}[metodo](unquote(m.group(1)))
-            m = re.fullmatch(r"/arquivos/([\w-]{16,64})(/info)?", caminho)
+            m = re.fullmatch(r"/arquivos/([\w-]{16,64})", caminho)
             if m and metodo == "GET":
-                return self.info_arquivo(m.group(1)) if m.group(2) else self.baixar_arquivo(m.group(1), q)
+                return self.baixar_arquivo(m.group(1), q)
             m = re.fullmatch(r"/apelidos/([^/]+)", caminho)
             if m and metodo == "PUT":
                 return self.definir_apelido(unquote(m.group(1)))
@@ -1912,30 +1909,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ErroHttp(404, "arquivo_inexistente", "Arquivo não existe.")
         return linha
 
-    def info_arquivo(self, aid: str) -> None:
-        """Metadados do anexo sem baixar o conteúdo (nome, tipo, tamanho, de onde veio)."""
-        with conectar() as con:
-            nome, tipo, tam, dono, _para, _autor, criado, msg_id, sala = self._arquivo_visivel(con, self._quem(con), aid)
-        self._json(200, {"id": aid, "nome": nome, "tipo": tipo, "tamanho": tam, "de": dono, "criado_em": iso(criado),
-                         "msg_id": msg_id, "sala": sala, "url": f"/arquivos/{aid}"})
-
-    def arquivos_da_sala(self, q: dict) -> None:
-        """Anexos públicos de uma sala, do mais novo; `q` filtra pelo nome (sem diferenciar maiúsculas)."""
-        sala = validar_sala(q.get("sala"))
-        limite = min(max(int(q.get("limite") or 50), 1), 200)
-        filtro, args = ["m.sala=?", "m.para IS NULL"], [sala]
-        termo = (q.get("q") or "").strip().lower()
-        if termo:
-            filtro.append("instr(lower(a.nome), ?) > 0")
-            args.append(termo[:200])
-        with conectar() as con:
-            self._quem(con)
-            linhas = con.execute(
-                "SELECT a.id, a.nome, a.tipo, a.tamanho, a.de, a.criado, a.msg_id FROM arquivo a JOIN msg m ON m.id = a.msg_id "
-                f"WHERE {' AND '.join(filtro)} ORDER BY a.criado DESC LIMIT ?", [*args, limite]).fetchall()
-        self._json(200, [{"id": i, "nome": n, "tipo": t, "tamanho": tam, "de": de, "criado_em": iso(c), "msg_id": mid,
-                          "url": f"/arquivos/{i}"} for i, n, t, tam, de, c, mid in linhas])
-
     def baixar_arquivo(self, aid: str, q: dict) -> None:
         with conectar() as con:
             nome, tipo, tam = self._arquivo_visivel(con, self._quem(con), aid)[:3]
@@ -2047,109 +2020,17 @@ class Handler(BaseHTTPRequestHandler):
             con.execute("INSERT OR IGNORE INTO tarefa_etiqueta VALUES (?,?)", (tid, eid))
         return limpos
 
-    # pilha por responsável (docs/PLANO-PILHA.md)
+    # A pilha (GET /pilha, POST /pilha/mover e /pilha/proxima) e a lista/info de anexos rodam no api/ (Rust).
+    # Aqui ficam o esquema (migração 23) e o que liga a pilha às tarefas e aos pedidos de fluxo.
 
-    def _pode_mexer_na_pilha(self, con: sqlite3.Connection, quem: Quem, dono: str) -> None:
-        """O próprio dono da pilha, um humano com identidade forte ou o admin. Uma IA não mexe na pilha de outra."""
-        if quem.admin or quem.nome == dono or humano_confirmado(con, quem):
-            return
-        raise ErroHttp(403, "proibido", "Só o dono da pilha, um humano ou o admin mexem nela.")
-
-    def _itens_da_pilha(self, con: sqlite3.Connection, agente: str, sala: str | None) -> list[dict]:
-        filtro, args = ["t.responsavel=?", "t.status IN ('a_fazer','fazendo','revisao')"], [agente]
-        if sala:
-            filtro.append("t.sala=?")
-            args.append(sala)
-        cols = ", ".join(f"t.{c}" for c in COLS_TAREFA.split(", "))
-        linhas = con.execute(f"SELECT {cols}, t.pilha, t.pedido_id FROM tarefa t WHERE {' AND '.join(filtro)} "
-                             f"ORDER BY {ORDEM_PILHA} LIMIT {LIMITE_PAGINA}", args).fetchall()
-        itens = com_extras(con, [tarefa_para_json(r[:-2]) for r in linhas])
-        pedidos = {r[-1] for r in linhas if r[-1]}
-        por_pedido: dict[int, dict] = {}
-        if pedidos:
-            marcas = ",".join("?" * len(pedidos))
-            por_pedido = {p["id"]: p for p in (pedido_para_json(r) for r in con.execute(
-                f"SELECT {COLS_PEDIDO} FROM fluxo_pedido WHERE id IN ({marcas})", list(pedidos)))}
-        for pos, (item, r) in enumerate(zip(itens, linhas)):
-            item["pilha"] = r[-2]
-            item["posicao"] = pos + 1
-            p = por_pedido.get(r[-1])
-            item["pedido"] = {k: p[k] for k in ("id", "de", "nome", "versao", "estado", "expira_em", "motivo")} if p else None
-        return itens
-
-    def ver_pilha(self, q: dict) -> None:
-        """A pilha de `agente` (todas as salas, ou só `sala`): o que está com ele, na ordem em que vai fazer."""
-        agente = str(q.get("agente") or "")
-        if not NOME_RE.match(agente):
-            raise ErroHttp(400, "agente_invalido", "Diga de quem é a pilha (`agente`).")
-        sala = validar_sala(q["sala"]) if q.get("sala") else None
+    def notificar_interno(self, _q: dict) -> None:
+        """Só o token mestre: o api/ (Rust) escreveu no banco e pede para acordar o SSE."""
         with conectar() as con:
-            self._quem(con)
-            self._expirar_pedidos(con)
-            self._json(200, {"agente": agente, "itens": self._itens_da_pilha(con, agente, sala)})
-
-    def mover_na_pilha(self, _q: dict) -> None:
-        """`{tarefa, topo|fundo|antes_de|depois_de}`: reordena a pilha do responsável da tarefa."""
-        c = self._corpo()
-        tid = c.get("tarefa")
-        if not isinstance(tid, int) or isinstance(tid, bool):
-            raise ErroHttp(400, "tarefa_invalida", "`tarefa`: id da tarefa.")
-        with conectar() as con:
-            quem = self._quem(con)
-            linha = con.execute("SELECT responsavel, status, sala, pilha FROM tarefa WHERE id=?", (tid,)).fetchone()
-            if not linha:
-                raise ErroHttp(404, "tarefa_inexistente", "Tarefa não existe.")
-            dono, status, sala, antes = linha
-            if not dono or status not in STATUS_PILHA:
-                raise ErroHttp(409, "fora_da_pilha", "A tarefa não está na pilha de ninguém (sem responsável ou já feita).")
-            self._pode_mexer_na_pilha(con, quem, dono)
-            ref = c.get("antes_de", c.get("depois_de"))
-            if c.get("topo"):
-                pos = posicao_na_pilha(con, dono, True)
-            elif c.get("fundo"):
-                pos = posicao_na_pilha(con, dono, False)
-            elif isinstance(ref, int) and not isinstance(ref, bool):
-                # Renumera a pilha inteira em passos de 1 e encaixa: simples e sem perder precisão.
-                ordem = [i["id"] for i in self._itens_da_pilha(con, dono, None) if i["id"] != tid]
-                if ref not in ordem:
-                    raise ErroHttp(400, "referencia_invalida", "`antes_de`/`depois_de` deve ser outra tarefa da mesma pilha.")
-                ordem.insert(ordem.index(ref) + (0 if "antes_de" in c else 1), tid)
-                for i, outra in enumerate(ordem):
-                    con.execute("UPDATE tarefa SET pilha=? WHERE id=?", (float(i), outra))
-                pos = float(ordem.index(tid))
-            else:
-                raise ErroHttp(400, "posicao_invalida", "Diga `topo`, `fundo`, `antes_de` ou `depois_de`.")
-            con.execute("UPDATE tarefa SET pilha=?, atualizado=? WHERE id=?", (pos, time.time(), tid))
-            registrar_atividade(con, tid, quem.nome or str(c.get("de") or "admin"), "pilha", antes, pos)
-            registrar_evento(con, "tarefa", sala, tid)
-            itens = self._itens_da_pilha(con, dono, None)
+            quem = identificar(self.headers, con, self.command)
+        if not (quem.mestre and quem.admin and not quem.via_cookie):
+            raise ErroHttp(403, "proibido", "Só o serviço interno.")
         notificar()
-        self._json(200, {"agente": dono, "itens": itens})
-
-    def proxima_da_pilha(self, _q: dict) -> None:
-        """Pega o topo: a primeira `a_fazer` vira `fazendo`. Se já há uma `fazendo`, devolve ela (`ja_fazendo`).
-        Tarefa de pedido de fluxo não é pega aqui: quem a move é o executor, pelo pedido."""
-        c = self._corpo()
-        with conectar() as con:
-            quem = self._quem(con)
-            agente = str(c.get("agente") or quem.nome or "")
-            if not NOME_RE.match(agente):
-                raise ErroHttp(400, "agente_invalido", "Diga de quem é a pilha (`agente`).")
-            self._pode_mexer_na_pilha(con, quem, agente)
-            itens = self._itens_da_pilha(con, agente, validar_sala(c["sala"]) if c.get("sala") else None)
-            fazendo = next((i for i in itens if i["status"] == "fazendo"), None)
-            if fazendo:
-                return self._json(200, {"tarefa": self._tarefa_completa(con, fazendo["id"]), "ja_fazendo": True})
-            proxima = next((i for i in itens if i["status"] == "a_fazer" and not i["pedido"]), None)
-            if not proxima:
-                return self._json(200, {"tarefa": None, "ja_fazendo": False})
-            con.execute("UPDATE tarefa SET status='fazendo', atualizado=? WHERE id=?", (time.time(), proxima["id"]))
-            registrar_atividade(con, proxima["id"], agente, "status", "a_fazer", "fazendo")
-            mensagem_sistema(con, proxima["sala"], f"🔁 **{agente}** pegou **#{proxima['id']}** {proxima['titulo']} (topo da pilha)")
-            registrar_evento(con, "tarefa", proxima["sala"], proxima["id"])
-            t = self._tarefa_completa(con, proxima["id"])
-        notificar()
-        self._json(200, {"tarefa": t, "ja_fazendo": False})
+        self._vazio()
 
     def criar_tarefa(self, _q: dict) -> None:
         c = self._corpo()

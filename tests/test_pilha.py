@@ -1,10 +1,13 @@
 """Pilha de tarefas por agente e a conciliação com os pedidos de fluxo (docs/PLANO-PILHA.md).
 
-Usa o mesmo servidor de teste do test_fatos (banco temporário).
+Usa o mesmo servidor de teste do test_fatos (banco temporário); /pilha* vai para o api/ (Rust), via api_rs.
 """
+import sqlite3
+import time
 import unittest
 
-from test_fatos import pedir, rs, token
+from api_rs import exigir_rust, pedir
+from test_fatos import rs, token
 from test_fluxos import fluxo
 
 
@@ -30,6 +33,7 @@ def titulos(itens: list[dict]) -> list[str]:
 class TestPilha(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        exigir_rust()
         cls.t_bot = token("bot-pilha", "ia")
         cls.t_outra = token("outra-ia-pilha", "ia")
         cls.t_jo = token("jo-pilha", "humano")
@@ -96,6 +100,7 @@ class TestPilha(unittest.TestCase):
 class TestPilhaComFluxos(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        exigir_rust()
         cls.t_ana = token("ana-pf", "humano")
         cls.t_bot = token("bot-pf", "ia")
         rs.ENVIOS.estado.clear()
@@ -166,11 +171,28 @@ class TestPilhaComFluxos(unittest.TestCase):
                           token=self.t_ana)
         self.assertEqual((status, r["codigo"]), (409, "tarefa_com_pedido"))
 
+    def test_pedido_vencido_expira_ao_ler_a_pilha(self) -> None:
+        p = self.pedir_fluxo()
+        with sqlite3.connect(rs.DB) as con:
+            con.execute("UPDATE fluxo_pedido SET expira=? WHERE id=?", (time.time() - 1, p["id"]))
+        self.assertIsNone(self.item_do_pedido(p["id"]))  # o Rust expirou e a tarefa ligada virou "feito"
+        _, pedido = pedir("GET", f"/fluxos/pedidos/{p['id']}", token=self.t_ana)
+        self.assertEqual(pedido["estado"], "expirado")
+        _, msgs = pedir("GET", "/mensagens?sala=pf&todas=1")
+        self.assertTrue(any(f"[[pedido:{p['id']}]]" in m["texto"] and "expirou" in m["texto"] for m in msgs))
+
     def test_prioridade_invalida(self) -> None:
         rs.ENVIOS.estado.clear()
         status, r = pedir("POST", "/fluxos/pedidos", {"sala": "pf", "agente": "bot-pf", "nome": "test-pr", "versao": 4,
                                                       "prioridade": "agora"}, token=self.t_ana)
         self.assertEqual((status, r["codigo"]), (400, "prioridade_invalida"))
+
+
+class TestNotificarInterno(unittest.TestCase):
+    def test_so_o_token_mestre(self) -> None:
+        self.assertEqual(pedir("POST", "/interno/notificar")[0], 204)
+        status, r = pedir("POST", "/interno/notificar", token=token("intruso-notif", "ia"))
+        self.assertEqual((status, r["codigo"]), (403, "proibido"))
 
 
 if __name__ == "__main__":

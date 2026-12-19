@@ -15,6 +15,12 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: python -m py_compile relay_server.py relay_fluxos.py relay_jira.py relay_mcp.py transcricao/ata.py transcricao/motores.py transcricao/escriba.py
+      # Os testes da pilha e dos anexos sobem o api/ (Rust) no mesmo banco (tests/api_rs.py).
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: api }
+      - run: cargo build --locked
+        working-directory: api
       - run: python -m unittest discover -s tests -p 'test_*.py' -v
   web:
     runs-on: ubuntu-latest

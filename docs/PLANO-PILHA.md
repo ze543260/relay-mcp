@@ -34,6 +34,8 @@ Ordem da pilha: `fazendo` primeiro, depois `pilha` (nulos no fim), prioridade, m
 
 ## 4. API
 
+> As três rotas `/pilha*` rodam no `api/` (Rust, `api/src/pilha.rs`); o esquema e as ligações com tarefas e pedidos de fluxo seguem no `relay_server.py`.
+
 | Rota | Faz |
 |---|---|
 | `GET /pilha?agente=X[&sala=S]` | a pilha de X (todas as salas ou só S), com o pedido de fluxo ligado em cada item |

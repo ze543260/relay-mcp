@@ -20,6 +20,10 @@ export default defineConfig({
     host: true,
     proxy: {
       "/chamadas": { target: API_RS, changeOrigin: true },
+      "/pilha": { target: API_RS, changeOrigin: true },
+      // Só leitura dos anexos (lista da sala e info). Subir e baixar seguem no Python.
+      "^/arquivos/[^/]+/info": { target: API_RS, changeOrigin: true },
+      "^/arquivos(\\?.*)?$": { target: API_RS, changeOrigin: true },
       "/lk": { target: LIVEKIT, ws: true, changeOrigin: true, rewrite: (p) => p.replace(/^\/lk/, "") },
       ...Object.fromEntries(rotasApi.map((rota) => [rota, { target: API, changeOrigin: true }])),
     },

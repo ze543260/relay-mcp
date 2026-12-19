@@ -1,13 +1,14 @@
 """Anexos vistos pela memória: GET /arquivos/<id>/info, GET /arquivos?sala= e o teto maior de GET /fatos.
 
-Usa o mesmo servidor de teste do test_fatos (banco temporário).
+Usa o mesmo servidor de teste do test_fatos (banco temporário); a lista e a info vão para o api/ (Rust), via api_rs.
 """
 import json
 import unittest
 import urllib.error
 import urllib.request
 
-from test_fatos import URL, pedir, rs, token
+from api_rs import exigir_rust, pedir
+from test_fatos import URL, rs, token
 
 
 def subir(nome: str, conteudo: bytes, tipo: str = "text/markdown", tk: str = "admin-de-teste") -> dict:
@@ -29,6 +30,10 @@ def anexar(sala: str, aid: str, para: str | None = None, de: str = "lume") -> in
 
 
 class TestInfoArquivo(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        exigir_rust()
+
     def test_info_traz_metadados_sem_conteudo(self):
         a = subir("PLANO-FLUXOS.md", b"# Plano\n")
         mid = anexar("arq-info", a["id"])
@@ -63,6 +68,10 @@ class TestInfoArquivo(unittest.TestCase):
 
 
 class TestArquivosDaSala(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        exigir_rust()
+
     def test_lista_publicos_da_sala_e_filtra_por_nome(self):
         a = subir("relay_fluxos.py", b"print(1)\n", "text/x-python")
         b = subir("print.png", b"\x89PNG", "image/png")
