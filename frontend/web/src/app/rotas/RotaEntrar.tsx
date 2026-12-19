@@ -1,11 +1,15 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Navigate, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { esquemaEntrada, type Entrada, type EntradaForm } from "@/features/auth/esquema";
+import { pedirNovaSenha } from "@/features/auth/contas";
+import { CAMPO, ErroGeral, TelaFora } from "@/features/auth/TelaFora";
+import {
+  esquemaEmail, esquemaEntrada, esquemaSenha, type Entrada, type EntradaEmail, type EntradaForm, type EntradaSenha,
+} from "@/features/auth/esquema";
 import { useSessao } from "@/features/auth/sessao";
 import { traduzirErro } from "@/shared/api/erros";
 import { ler } from "@/shared/lib/armazenamento";
@@ -13,66 +17,171 @@ import { textos } from "@/shared/lib/textos";
 import { rotaEntrar } from "../router";
 
 const t = textos.entrar;
+const tc = textos.conta;
+
+type Modo = "senha" | "esqueci" | "token";
 
 export function RotaEntrar() {
-  const { entrar, logado, motivoSaida } = useSessao();
+  const { logado } = useSessao();
   const { volta } = rotaEntrar.useSearch();
   const navegar = useNavigate();
+  const [modo, setModo] = useState<Modo>("senha");
+  const [ocupado, setOcupado] = useState(false);
   const destino = volta ?? ler("relay-sala") ?? "geral";
-  const nomeSalvo = ler("relay-nome") ?? "";
 
-  const form = useForm<EntradaForm, unknown, Entrada>({
-    resolver: zodResolver(esquemaEntrada),
-    defaultValues: { nome: nomeSalvo, token: "" },
+  if (logado && !ocupado) return <Navigate to="/s/$sala" params={{ sala: destino }} replace />;
+  const entrou = () => void navegar({ to: "/s/$sala", params: { sala: destino }, replace: true });
+
+  if (modo === "esqueci") return <Esqueci voltar={() => setModo("senha")} />;
+  return (
+    <TelaFora titulo={textos.app} descricao={modo === "token" ? t.descricaoToken : t.descricao}>
+      {modo === "senha"
+        ? <PorSenha entrou={entrou} ocupado={setOcupado} esqueci={() => setModo("esqueci")} />
+        : <PorToken entrou={entrou} ocupado={setOcupado} />}
+      <div className="mt-6 grid gap-2 border-t pt-4 text-center">
+        <Button variant="link" size="sm" className="h-auto p-0 text-muted-foreground"
+          onClick={() => setModo(modo === "token" ? "senha" : "token")}>
+          {modo === "token" ? t.comSenha : t.comToken}
+        </Button>
+        {modo === "senha" && <p className="text-xs text-muted-foreground">{t.soConvite}</p>}
+      </div>
+    </TelaFora>
+  );
+}
+
+interface PropsForm {
+  entrou: () => void;
+  ocupado: (v: boolean) => void;
+}
+
+function PorSenha({ entrou, ocupado, esqueci }: PropsForm & { esqueci: () => void }) {
+  const { entrarComSenha, motivoSaida } = useSessao();
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<EntradaSenha>({
+    resolver: zodResolver(esquemaSenha),
+    defaultValues: { usuario: ler("relay-nome") ?? "", senha: "" },
   });
-  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = form;
 
-  if (logado && !isSubmitting) return <Navigate to="/s/$sala" params={{ sala: destino }} replace />;
-
-  const aoEnviar = handleSubmit(async ({ nome, token }) => {
+  const aoEnviar = handleSubmit(async ({ usuario, senha }) => {
+    ocupado(true);
     try {
-      await entrar(nome, token);
-      void navegar({ to: "/s/$sala", params: { sala: destino }, replace: true });
+      await entrarComSenha(usuario, senha);
+      entrou();
     } catch (e) {
       const { mensagem, campo } = traduzirErro(e);
-      if (campo === "nome" || campo === "token") setError(campo, { message: mensagem }, { shouldFocus: true });
-      else setError("root", { message: mensagem });
+      setError(campo === "usuario" || campo === "senha" ? campo : "root", { message: mensagem }, { shouldFocus: true });
+    } finally {
+      ocupado(false);
     }
   });
 
-  const campo = "h-11 font-mono text-base md:h-10 md:text-sm";
   return (
-    <main className="grid h-dvh place-items-center bg-background p-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle className="text-lg">{textos.app}</CardTitle>
-          <CardDescription>{t.descricao}</CardDescription>
-        </CardHeader>
-        <CardContent>
+    <form onSubmit={aoEnviar} noValidate>
+      <FieldGroup>
+        <Field data-invalid={Boolean(errors.usuario)}>
+          <FieldLabel htmlFor="usuario">{t.usuario}</FieldLabel>
+          <Input id="usuario" {...register("usuario")} placeholder={t.usuarioPlaceholder} autoComplete="username"
+            autoCapitalize="none" spellCheck={false} aria-invalid={Boolean(errors.usuario)} className={CAMPO} />
+          <FieldError errors={[errors.usuario]} />
+        </Field>
+        <Field data-invalid={Boolean(errors.senha)}>
+          <div className="flex items-baseline justify-between">
+            <FieldLabel htmlFor="senha">{t.senha}</FieldLabel>
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={esqueci}>{t.esqueci}</Button>
+          </div>
+          <Input id="senha" type="password" {...register("senha")} autoComplete="current-password"
+            aria-invalid={Boolean(errors.senha)} className={CAMPO} />
+          <FieldError errors={[errors.senha]} />
+        </Field>
+        <ErroGeral mensagem={errors.root?.message ?? motivoSaida} />
+        <Button type="submit" size="lg" disabled={isSubmitting} className="h-11">{isSubmitting ? t.entrando : t.botao}</Button>
+      </FieldGroup>
+    </form>
+  );
+}
+
+function PorToken({ entrou, ocupado }: PropsForm) {
+  const { entrar, motivoSaida } = useSessao();
+  const nomeSalvo = ler("relay-nome") ?? "";
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<EntradaForm, unknown, Entrada>({
+    resolver: zodResolver(esquemaEntrada),
+    defaultValues: { nome: nomeSalvo, token: "" },
+  });
+
+  const aoEnviar = handleSubmit(async ({ nome, token }) => {
+    ocupado(true);
+    try {
+      await entrar(nome, token);
+      entrou();
+    } catch (e) {
+      const { mensagem, campo } = traduzirErro(e);
+      setError(campo === "nome" || campo === "token" ? campo : "root", { message: mensagem }, { shouldFocus: true });
+    } finally {
+      ocupado(false);
+    }
+  });
+
+  return (
+    <form onSubmit={aoEnviar} noValidate>
+      <FieldGroup>
+        <Field data-invalid={Boolean(errors.nome)}>
+          <FieldLabel htmlFor="nome">{t.nome}</FieldLabel>
+          <Input id="nome" {...register("nome")} placeholder={t.nomePlaceholder} autoComplete="nickname" maxLength={32}
+            aria-invalid={Boolean(errors.nome)} autoFocus={!nomeSalvo} className={`${CAMPO} font-mono`} />
+          {errors.nome ? <FieldError errors={[errors.nome]} /> : <FieldDescription>{t.nomeAjuda}</FieldDescription>}
+        </Field>
+        <Field data-invalid={Boolean(errors.token)}>
+          <FieldLabel htmlFor="token">{t.token}</FieldLabel>
+          <Input id="token" type="password" {...register("token")} placeholder={t.tokenPlaceholder} autoComplete="off"
+            aria-invalid={Boolean(errors.token)} autoFocus={Boolean(nomeSalvo)} className={`${CAMPO} font-mono`} />
+          <FieldError errors={[errors.token]} />
+        </Field>
+        <ErroGeral mensagem={errors.root?.message ?? motivoSaida} />
+        <Button type="submit" size="lg" disabled={isSubmitting} className="h-11">{isSubmitting ? t.entrando : t.botao}</Button>
+      </FieldGroup>
+    </form>
+  );
+}
+
+function Esqueci({ voltar }: { voltar: () => void }) {
+  const [enviadoPara, setEnviado] = useState<string | null>(null);
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm<EntradaEmail>({
+    resolver: zodResolver(esquemaEmail),
+    defaultValues: { email: "" },
+  });
+
+  const aoEnviar = handleSubmit(async ({ email }) => {
+    try {
+      await pedirNovaSenha(email);
+      setEnviado(email);
+    } catch (e) {
+      const { mensagem, campo } = traduzirErro(e);
+      setError(campo === "email" ? "email" : "root", { message: mensagem });
+    }
+  });
+
+  return (
+    <TelaFora titulo={tc.esqueciTitulo} descricao={tc.esqueciDescricao}>
+      {enviadoPara
+        ? <p role="status" className="text-sm">{tc.linkEnviado(enviadoPara)}</p>
+        : (
           <form onSubmit={aoEnviar} noValidate>
             <FieldGroup>
-              <Field data-invalid={Boolean(errors.nome)}>
-                <FieldLabel htmlFor="nome">{t.nome}</FieldLabel>
-                <Input id="nome" {...register("nome")} placeholder={t.nomePlaceholder} autoComplete="nickname" maxLength={32}
-                  aria-invalid={Boolean(errors.nome)} autoFocus={!nomeSalvo} className={campo} />
-                {errors.nome ? <FieldError errors={[errors.nome]} /> : <FieldDescription>{t.nomeAjuda}</FieldDescription>}
+              <Field data-invalid={Boolean(errors.email)}>
+                <FieldLabel htmlFor="email">{tc.email}</FieldLabel>
+                <Input id="email" type="email" {...register("email")} placeholder={tc.emailPlaceholder} autoComplete="email"
+                  autoFocus aria-invalid={Boolean(errors.email)} className={CAMPO} />
+                <FieldError errors={[errors.email]} />
               </Field>
-              <Field data-invalid={Boolean(errors.token)}>
-                <FieldLabel htmlFor="token">{t.token}</FieldLabel>
-                <Input id="token" type="password" {...register("token")} placeholder={t.tokenPlaceholder} autoComplete="off"
-                  aria-invalid={Boolean(errors.token)} autoFocus={Boolean(nomeSalvo)} className={campo} />
-                <FieldError errors={[errors.token]} />
-              </Field>
-              {(errors.root?.message ?? motivoSaida) && (
-                <p role="alert" className="text-sm text-destructive">{errors.root?.message ?? motivoSaida}</p>
-              )}
+              <ErroGeral mensagem={errors.root?.message} />
               <Button type="submit" size="lg" disabled={isSubmitting} className="h-11">
-                {isSubmitting ? t.entrando : t.botao}
+                {isSubmitting ? tc.enviando : tc.enviarLink}
               </Button>
             </FieldGroup>
           </form>
-        </CardContent>
-      </Card>
-    </main>
+        )}
+      <div className="mt-6 border-t pt-4 text-center">
+        <Button variant="link" size="sm" className="h-auto p-0 text-muted-foreground" onClick={voltar}>{tc.voltarEntrar}</Button>
+      </div>
+    </TelaFora>
   );
 }

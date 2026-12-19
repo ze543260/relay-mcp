@@ -56,7 +56,7 @@ struct Claims<'a> {
 }
 
 /// Só áudio e tela: câmera fica de fora por decisão de produto (dá pra liberar depois aqui).
-const FONTES: &[&str] = &["microphone", "screen_share", "screen_share_audio"];
+const FONTES: &[&str] = &["camera", "microphone", "screen_share", "screen_share_audio"];
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Participante {
@@ -324,7 +324,7 @@ mod testes {
         assert_eq!(c["name"], "Lume");
         assert_eq!(c["video"]["room"], "geral");
         assert_eq!(c["video"]["roomJoin"], true);
-        assert_eq!(c["video"]["canPublishSources"], serde_json::json!(["microphone", "screen_share", "screen_share_audio"]));
+        assert_eq!(c["video"]["canPublishSources"], serde_json::json!(["camera", "microphone", "screen_share", "screen_share_audio"]));
         assert!(c["video"].get("roomAdmin").is_none());
     }
 }

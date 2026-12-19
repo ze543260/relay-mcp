@@ -9,6 +9,9 @@ interface Sessao {
   estado: "verificando" | "dentro" | "fora";
   logado: boolean;
   entrar: (nome: string, token: string) => Promise<void>;
+  entrarComSenha: (usuario: string, senha: string) => Promise<void>;
+  /** Login que já veio pronto do servidor (aceite de convite, senha nova): só atualiza o estado. */
+  logou: (eu: { nome: string; admin: boolean }) => void;
   sair: (motivo?: string) => void;
   motivoSaida: string | null;
 }
@@ -46,16 +49,24 @@ export function ProvedorSessao({ children }: { children: ReactNode }) {
     return () => c.abort();
   }, []);
 
-  const entrar = useCallback(async (novoNome: string, token: string) => {
-    // Token de admin usa o nome digitado; token de agente traz o nome do próprio servidor.
-    const eu = await api<RespostaEu>("/sessao", { metodo: "POST", corpo: { token, nome: novoNome } });
-    const final = eu.nome ?? novoNome;
-    gravar("relay-nome", final);
-    setNome(final);
+  const logou = useCallback((eu: { nome: string; admin: boolean }) => {
+    gravar("relay-nome", eu.nome);
+    setNome(eu.nome);
     setAdmin(eu.admin);
     setMotivo(null);
     setEstado("dentro");
   }, []);
+
+  const entrar = useCallback(async (novoNome: string, token: string) => {
+    // Token de admin usa o nome digitado; token de agente traz o nome do próprio servidor.
+    const eu = await api<RespostaEu>("/sessao", { metodo: "POST", corpo: { token, nome: novoNome } });
+    logou({ nome: eu.nome ?? novoNome, admin: eu.admin });
+  }, [logou]);
+
+  const entrarComSenha = useCallback(async (usuario: string, senha: string) => {
+    const eu = await api<{ nome: string; admin: boolean }>("/sessao", { metodo: "POST", corpo: { usuario, senha } });
+    logou(eu);
+  }, [logou]);
 
   const sair = useCallback((motivo?: string) => {
     void api<void>("/sessao", { metodo: "DELETE" }).catch(() => undefined);
@@ -65,8 +76,8 @@ export function ProvedorSessao({ children }: { children: ReactNode }) {
   }, []);
 
   const valor = useMemo<Sessao>(
-    () => ({ nome, admin, estado, logado: estado === "dentro", entrar, sair, motivoSaida }),
-    [nome, admin, estado, entrar, sair, motivoSaida],
+    () => ({ nome, admin, estado, logado: estado === "dentro", entrar, entrarComSenha, logou, sair, motivoSaida }),
+    [nome, admin, estado, entrar, entrarComSenha, logou, sair, motivoSaida],
   );
   return <ContextoSessao.Provider value={valor}>{children}</ContextoSessao.Provider>;
 }

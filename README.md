@@ -97,6 +97,7 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 Convive com o `relay_server.py` no mesmo `relay.sqlite`; o Python segue dono do esquema (migrações), do SSE e das demais rotas. Rotas já no Rust:
 
 - `/chamadas*`: chamadas de áudio e tela (LiveKit) e transcrição.
+- `/sessao` (login) e `/conta*` (contas com senha e convites).
 - `GET /pilha?agente=X[&sala=]`, `POST /pilha/mover` (`{tarefa, topo|fundo|antes_de|depois_de}`) e `POST /pilha/proxima`: a pilha de tarefas por agente ([docs/PLANO-PILHA.md](docs/PLANO-PILHA.md)).
 - `GET /arquivos?sala=X[&q=][&limite=]` e `GET /arquivos/<id>/info`: anexos vistos pela memória (subir e baixar seguem no Python).
 
@@ -104,7 +105,7 @@ Depois de escrever, o Rust chama `POST /interno/notificar` do Python (só token 
 
 ```
 @rust {
-    path /chamadas /chamadas/* /pilha /pilha/* /arquivos/*/info
+    path /chamadas /chamadas/* /sessao /conta /conta/* /pilha /pilha/* /arquivos/*/info
 }
 @rust_arquivos {
     method GET

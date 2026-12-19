@@ -1,5 +1,5 @@
 # Na VM: /srv/vm/compose.yaml. Relay da equipe só na tailnet (IP tailscale da VM).
-# relay (Python) atende quase tudo; relay-api (Rust) já atende /chamadas* (com o LiveKit para a mídia), /pilha*,
+# relay (Python) atende quase tudo; relay-api (Rust) já atende /chamadas* (com o LiveKit para a mídia), /sessao, /conta*, /pilha*,
 # GET /arquivos e GET /arquivos/*/info. As rotas do Caddy no host estão no README (seção relay-api).
 services:
   relay:
@@ -16,8 +16,20 @@ services:
 
   relay-api:
     build: ./api
-    env_file: [./relay/servidor.env, ./livekit/livekit.env]
+    env_file:
+      - ./relay/servidor.env
+      - ./livekit/livekit.env
+      # SMTP_USUARIO e SMTP_SENHA do OCI Email Delivery (chmod 600, só na VM).
+      - path: ./relay/smtp.env
+        required: false
     environment:
+      # Links dos e-mails de convite e de senha.
+      RELAY_URL_PUBLICA: https://relay.rzone.stream
+      # Envio pelo OCI Email Delivery (a OCI bloqueia a porta 25 de saída da VM).
+      SMTP_HOST: smtp.email.sa-vinhedo-1.oci.oraclecloud.com
+      SMTP_PORTA: "587"
+      SMTP_TLS: starttls
+      EMAIL_DE: Relay <relay@rzone.stream>
       RELAY_DB: /dados/relay.sqlite
       RELAY_API_ENDERECO: 127.0.0.1:8791
       LIVEKIT_URL: http://127.0.0.1:7880
@@ -26,6 +38,8 @@ services:
       RELAY_ESCRIBA_URL: http://127.0.0.1:8794
       TZ: America/Sao_Paulo
     volumes: [./relay/dados:/dados]
+    # Dono do relay.sqlite (o Python também escreve como 1000); com cap_drop ALL, root não escreveria.
+    user: "1000:1000"
     # Rede do host: fala com o LiveKit em 127.0.0.1 e o Caddy (no host) chega em 127.0.0.1:8791.
     network_mode: host
     read_only: true
