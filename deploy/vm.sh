@@ -26,7 +26,8 @@ rsync -rlt "$SRC/deploy/relay/Dockerfile" "$D/relay/"
 rsync -rlt "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
 mkdir -p "$D/relay/app/frontend/web"
 rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$SRC/relay_jira.py" "$D/relay/app/"
-rsync -rlt --delete "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
+# avatares/ pode ter arquivos postos à mão na VM (fora do repo): o --delete não os apaga (P = protect), mas o build ainda os atualiza.
+rsync -rlt --delete --filter "P avatares/" "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
 if [[ -d $SRC/api ]]; then
   rsync -rlt --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
   servicos+=(relay-api livekit)
