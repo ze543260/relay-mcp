@@ -17,6 +17,8 @@ import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useContasSenha } from "@/features/auth/contas";
+import { Convites } from "@/features/auth/Convites";
 import { useSessao } from "@/features/auth/sessao";
 import { useAgentes, useCriarAgente, useRevogarAgente } from "@/features/agentes/useAgentes";
 import { cn } from "@/lib/utils";
@@ -39,6 +41,9 @@ export function RotaConfig() {
   const { data: agentes, isPending } = useAgentes();
   const criar = useCriarAgente();
   const revogar = useRevogarAgente();
+  const contas = useContasSenha(admin);
+  const comSenha = new Set(contas.data?.map((c) => c.nome));
+  const semSenha = (agentes ?? []).filter((a) => a.tipo === "humano" && !comSenha.has(a.nome)).map((a) => a.nome);
   const [criado, setCriado] = useState<AgenteCriado | null>(null);
   const [copiado, setCopiado] = useState(false);
   const [revogando, setRevogando] = useState<string | null>(null);
@@ -120,6 +125,8 @@ export function RotaConfig() {
           </CardContent>
         </Card>
 
+        <Convites semSenha={contas.isSuccess ? semSenha : []} />
+
         <Card>
           <CardHeader>
             <CardTitle>{t.listaTitulo}</CardTitle>
@@ -154,10 +161,14 @@ export function RotaConfig() {
                         : <span className="text-muted-foreground">{a.visto_em ? textos.conversa.vistoAs(horaDe(Date.parse(a.visto_em))) : t.nunca}</span>}
                     </TableCell>
                     <TableCell className="hidden text-sm sm:table-cell">
-                      {a.tem_token ? <Badge variant="secondary">{t.ativo}</Badge> : <span className="text-muted-foreground">{t.semToken}</span>}
+                      <span className="flex flex-wrap gap-1">
+                        {a.tem_token && <Badge variant="secondary">{t.ativo}</Badge>}
+                        {comSenha.has(a.nome) && <Badge variant="outline">{t.contaSenha}</Badge>}
+                        {!a.tem_token && !comSenha.has(a.nome) && <span className="text-muted-foreground">{t.semToken}</span>}
+                      </span>
                     </TableCell>
                     <TableCell className="pr-6 text-right sm:pr-2">
-                      {a.tem_token && (
+                      {(a.tem_token || comSenha.has(a.nome)) && (
                         <Button variant="ghost" size="sm" className="text-destructive" onClick={() => setRevogando(a.nome)}>{t.revogar}</Button>
                       )}
                     </TableCell>
@@ -192,7 +203,10 @@ export function RotaConfig() {
           <AlertDialogFooter>
             <AlertDialogCancel>{textos.conversa.cancelar}</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => {
-              if (revogando) revogar.mutate(revogando, { onError: (e) => avisar("erro", traduzirErro(e).mensagem) });
+              if (revogando) revogar.mutate(revogando, {
+                onError: (e) => avisar("erro", traduzirErro(e).mensagem),
+                onSuccess: () => void contas.refetch(),
+              });
             }}>{t.revogar}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

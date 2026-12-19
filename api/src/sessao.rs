@@ -1,6 +1,7 @@
 //! Login e logout do web (sessão em cookie), no lugar do relay_server.py.
 //!
 //! - `POST   /sessao` `{token, nome?}` → cookie `relay_sessao` (30 dias). Token mestre exige `nome`.
+//!   `{usuario, senha}` (nome ou e-mail) entra com conta de senha (`contas.rs`).
 //! - `DELETE /sessao`                  → apaga a sessão e o cookie.
 //!
 //! Mesmas tabelas e formato do Python (`sessao.id_hash` = sha256 do id), então a sessão criada aqui vale lá e
@@ -116,17 +117,17 @@ pub fn ip_cliente(par: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
         .unwrap_or(direto)
 }
 
-fn novo_id() -> Resultado<String> {
+pub fn novo_id() -> Resultado<String> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| ErroHttp::interno("getrandom", e))?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b))
 }
 
-fn agora_unix() -> f64 {
+pub fn agora_unix() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn via_https(headers: &HeaderMap) -> bool {
+pub fn via_https(headers: &HeaderMap) -> bool {
     headers.get("x-forwarded-proto").is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"https"))
 }
 
@@ -135,7 +136,7 @@ fn cookie(valor: &str, max_age: u64, seguro: bool) -> HeaderValue {
     HeaderValue::from_str(&s).unwrap_or_else(|_| HeaderValue::from_static("relay_sessao=; Max-Age=0"))
 }
 
-fn sem_cache(mut r: Response) -> Response {
+pub fn sem_cache(mut r: Response) -> Response {
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
 }
@@ -170,6 +171,14 @@ fn autenticar(db: &std::path::Path, mestre: &str, token: &str, nome_pedido: &str
             None => return Ok(Login::TokenInvalido),
         }
     };
+    gravar_sessao(&con, &nome, admin, sid)?;
+    Ok(Login::Ok { nome, admin })
+}
+
+/// Abre a sessão `sid` para `nome`. `admin` marca sessão de token mestre (admin pela sessão); as demais tiram o
+/// papel da tabela `agente`. Bloqueante (SQLite).
+pub fn gravar_sessao(con: &rusqlite::Connection, nome: &str, admin: bool, sid: &str) -> Resultado<()> {
+    let erro_db = |e: rusqlite::Error| ErroHttp::interno("sqlite sessao", e);
     let agora = agora_unix();
     let tx = con.unchecked_transaction().map_err(erro_db)?;
     tx.execute("DELETE FROM sessao WHERE expira<?", [agora]).map_err(erro_db)?;
@@ -190,7 +199,23 @@ fn autenticar(db: &std::path::Path, mestre: &str, token: &str, nome_pedido: &str
     )
     .map_err(erro_db)?;
     tx.commit().map_err(erro_db)?;
-    Ok(Login::Ok { nome, admin })
+    Ok(())
+}
+
+/// Resposta de login: `{nome, admin}` e o cookie da sessão.
+pub fn resposta_login(nome: &str, admin: bool, sid: &str, headers: &HeaderMap) -> Response {
+    let mut r = axum::Json(json!({ "nome": nome, "admin": admin })).into_response();
+    r.headers_mut().insert(header::SET_COOKIE, cookie(sid, SESSAO_DIAS * 86400, via_https(headers)));
+    sem_cache(r)
+}
+
+/// 429 com `Retry-After` se o IP passou do limite de `limitador`.
+pub fn barrar(limitador: &Limitador, ip: IpAddr) -> Option<Response> {
+    let espera = limitador.bloqueado(ip, Instant::now())?;
+    let mut r = ErroHttp::novo(StatusCode::TOO_MANY_REQUESTS, "muitas_tentativas",
+        format!("Muitas tentativas. Tente de novo em {} min.", espera.div_ceil(60))).into_response();
+    r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(espera));
+    Some(sem_cache(r))
 }
 
 pub async fn entrar(
@@ -207,11 +232,8 @@ pub async fn entrar(
 
 async fn entrar_(estado: &Estado, par: Option<SocketAddr>, headers: &HeaderMap, corpo: &[u8]) -> Resultado<Response> {
     let ip = ip_cliente(par, headers);
-    if let Some(espera) = estado.limitador.bloqueado(ip, Instant::now()) {
-        let mut r = ErroHttp::novo(StatusCode::TOO_MANY_REQUESTS, "muitas_tentativas",
-            format!("Muitas tentativas erradas. Tente de novo em {} min.", espera.div_ceil(60))).into_response();
-        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(espera));
-        return Ok(sem_cache(r));
+    if let Some(r) = barrar(&estado.limitador, ip) {
+        return Ok(r);
     }
     let c: Value = serde_json::from_slice(corpo)
         .ok()
@@ -222,6 +244,9 @@ async fn entrar_(estado: &Estado, par: Option<SocketAddr>, headers: &HeaderMap, 
         Some(Value::Null) | None => String::new(),
         Some(v) => v.to_string(),
     };
+    if c.get("senha").is_some() {
+        return crate::contas::entrar_com_senha(estado, ip, headers, texto("usuario"), texto("senha")).await;
+    }
     let (token, nome) = (texto("token"), texto("nome"));
     if token.is_empty() || token.len() > TOKEN_MAX {
         estado.limitador.falhou(ip, Instant::now());
@@ -237,9 +262,7 @@ async fn entrar_(estado: &Estado, par: Option<SocketAddr>, headers: &HeaderMap, 
         tracing::info!("login recusado de {ip}");
         return Err(erro_token());
     };
-    let mut r = axum::Json(json!({ "nome": nome, "admin": admin })).into_response();
-    r.headers_mut().insert(header::SET_COOKIE, cookie(&sid, SESSAO_DIAS * 86400, via_https(headers)));
-    Ok(sem_cache(r))
+    Ok(resposta_login(&nome, admin, &sid, headers))
 }
 
 pub async fn sair(State(estado): State<Arc<Estado>>, headers: HeaderMap) -> Resultado<Response> {
