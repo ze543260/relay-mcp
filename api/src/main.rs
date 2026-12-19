@@ -45,10 +45,21 @@ pub struct Estado {
     pub correio: correio::Correio,
     /// Endereço do web nos links dos e-mails (nunca o `Host` do pedido, que o cliente escolhe).
     pub url_publica: String,
+    /// Serviço de transcrição (transcricao/escriba.py), só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
+    pub escriba: Option<String>,
     http: reqwest::Client,
 }
 
 impl Estado {
+    /// Pede ao escriba que entre na chamada da sala. Ele mesmo segue os metadados da sala: sai (e gera a ata)
+    /// quando a transcrição é desligada ou quando só ele sobra na chamada.
+    pub async fn chamar_escriba(&self, sala: &str) -> Result<(), String> {
+        let Some(base) = &self.escriba else { return Err("escriba não configurado".into()) };
+        let r = self.http.post(format!("{base}/entrar")).bearer_auth(&self.token_mestre)
+            .json(&json!({ "sala": sala })).send().await.map_err(|e| e.to_string())?;
+        if r.status().is_success() { Ok(()) } else { Err(format!("escriba respondeu {}", r.status())) }
+    }
+
     pub async fn avisar_sala(&self, sala: &str, texto: &str) {
         let Some(base) = &self.relay_py else { return };
         let corpo = json!({ "sala": sala, "de": "relay", "texto": texto });
@@ -78,6 +89,7 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/chamadas", get(chamadas::listar))
         .route("/chamadas/{sala}", get(chamadas::ver))
         .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
+        .route("/chamadas/{sala}/transcricao", post(chamadas::transcricao))
         .route("/chamadas/webhook", post(chamadas::webhook))
         .route("/sessao", post(sessao::entrar).delete(sessao::sair))
         .route("/conta", get(contas::minha_conta))
@@ -128,6 +140,7 @@ async fn main() {
             std::process::exit(2)
         }),
         url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
+        escriba: std::env::var("RELAY_ESCRIBA_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
         http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),
     });
     if !estado.db.exists() {

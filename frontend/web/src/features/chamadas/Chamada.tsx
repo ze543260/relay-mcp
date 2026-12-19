@@ -22,6 +22,7 @@ import {
 } from "./qualidade";
 import { textosChamada as t } from "./textos";
 import { useVolume, VOLUME_PADRAO } from "./volumes";
+import { BotaoTranscricao, FaixaTranscricao } from "./Transcricao";
 
 /** Botão do topo da sala: entra (ou começa) a chamada desta sala. Some onde o serviço de chamadas não existe. */
 export function BotaoChamada({ sala }: { sala: string }) {
@@ -312,12 +313,14 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
             </Button>
           )}
           {podeCompartilharTela() && <SeletorQualidade compartilhando={ch.compartilhando} />}
+          <BotaoTranscricao />
           <Button variant="destructive" size="icon" className="size-11 md:size-8" aria-label={t.sair} title={t.sair}
             onClick={() => void sairDaChamada()}>
             <PhoneOffIcon />
           </Button>
         </div>
       </div>
+      <FaixaTranscricao />
       {cameras.length > 0 && (
         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] md:max-w-5xl">
           {cameras.map((x) => (

@@ -3,7 +3,7 @@ import { Navigate, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 // cmdk + Dialog só quando a paleta abre pela primeira vez.
-const Quadro = lazy(() => import("@/features/equipe/Quadro"));
+const Quadro = lazy(() => import("@/features/jira/QuadroJira"));
 const Memoria = lazy(() => import("@/features/memoria/Memoria"));
 const Artefatos = lazy(() => import("@/features/artefatos/Artefatos"));
 const PainelArtefato = lazy(() => import("@/features/artefatos/PainelArtefato"));
@@ -38,6 +38,7 @@ import { AbrirArtefatoContexto } from "@/features/artefatos/api";
 import { useMeuStatus, useOcioso } from "@/features/presenca/status";
 import { AbrirPerfilContexto } from "@/features/perfil/api";
 import { BotaoChamada, FaixaChamada } from "@/features/chamadas/Chamada";
+import { FaixaTicket } from "@/features/jira/CartaoTicket";
 
 export function RotaSala() {
   const { sala } = rotaSala.useParams();
@@ -270,6 +271,7 @@ export function RotaSala() {
           </DropdownMenu>
         </header>
         <FaixaChamada salaAtual={sala} />
+        <FaixaTicket sala={sala} />
         {reuniaoAtiva && <Suspense fallback={null}><FaixaReuniao sala={sala} eu={nome} admin={admin} /></Suspense>}
         {novaReuniao && (
           <Suspense fallback={null}>

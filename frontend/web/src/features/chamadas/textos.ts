@@ -56,6 +56,15 @@ export const textosChamada = {
   telaDe: (nome: string) => `Tela de ${nome}`,
   suaTela: "Sua tela",
   telaCheia: "Tela cheia",
+  transcricao: {
+    ligar: "Transcrever a chamada",
+    ligarCurto: "Transcrever",
+    parar: "Parar transcrição",
+    aviso: (por: string, hora: string) => `Esta chamada está sendo transcrita (ligada por ${por} às ${hora}).`,
+    detalhe: "A ata com quem falou o quê sai na sala quando a transcrição parar. Qualquer um na chamada pode parar.",
+    confirmar: "Todos na chamada verão o aviso, e a fala de cada um vira texto numa ata publicada na sala. Ligar?",
+    falhou: "Não deu para mudar a transcrição agora.",
+  },
   erros: {
     microfone: "Sem acesso ao microfone. Libere a permissão no navegador e tente de novo.",
     camera: "Sem acesso à câmera. Libere a permissão no navegador e tente de novo.",

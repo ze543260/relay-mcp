@@ -33,6 +33,23 @@ export interface TelaCompartilhada {
   trilha: VideoTrack;
 }
 
+/** Transcrição ligada nesta chamada (vem dos metadados da sala do LiveKit; todos recebem igual). */
+export interface Transcricao {
+  por: string;
+  /** Segundos desde a época. */
+  desde: number;
+}
+
+/** Lê `{"transcricao": {...}}` dos metadados da sala. Qualquer coisa estranha = desligada. */
+export function lerTranscricao(metadados: string | undefined): Transcricao | null {
+  try {
+    const t = (JSON.parse(metadados || "{}") as { transcricao?: { por?: unknown; desde?: unknown } }).transcricao;
+    return t && typeof t === "object" ? { por: String(t.por ?? ""), desde: Number(t.desde) || 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface EstadoChamada {
   fase: Fase;
   sala: string | null;
@@ -44,10 +61,12 @@ export interface EstadoChamada {
   cameras: TelaCompartilhada[];
   /** Autoplay barrado pelo navegador: precisa de um clique para tocar o áudio dos outros. */
   somBloqueado: boolean;
+  transcricao: Transcricao | null;
 }
 
 const OCIOSA: EstadoChamada = {
   fase: "ociosa", sala: null, pessoas: [], microfone: false, compartilhando: false, camera: false, telas: [], cameras: [], somBloqueado: false,
+  transcricao: null,
 };
 
 let estado: EstadoChamada = OCIOSA;
@@ -101,6 +120,7 @@ async function sincronizar(r: Room): Promise<void> {
     telas,
     cameras,
     somBloqueado: !r.canPlaybackAudio,
+    transcricao: lerTranscricao(r.metadata),
   });
 }
 
@@ -195,6 +215,7 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
       .on(RoomEvent.TrackPublished, sync)
       .on(RoomEvent.TrackUnpublished, sync)
       .on(RoomEvent.AudioPlaybackStatusChanged, sync)
+      .on(RoomEvent.RoomMetadataChanged, sync)
       .on(RoomEvent.TrackSubscribed, (trilha, pub) => { tocar(trilha, pub.trackSid); sync(); })
       .on(RoomEvent.TrackUnsubscribed, (trilha, pub) => { calar(trilha, pub.trackSid); sync(); })
       .on(RoomEvent.Reconnecting, () => { if (atual === sala) definir({ fase: "reconectando" }); })

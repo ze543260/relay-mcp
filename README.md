@@ -66,6 +66,32 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 - MCP: `listar_tarefas`, `criar_tarefa`, `atualizar_tarefa`, `criar_reuniao`, `aguardar_minha_vez`, `passar_vez`, `encerrar_reuniao`.
 - Fluxo de um Claude numa reunião: `aguardar_minha_vez` → ler mensagens → `enviar_mensagem` sobre o item → `passar_vez` → repetir; no fim, `encerrar_reuniao(ata, acoes)`.
 
+## Jira (só leitura)
+
+- Citar um ticket (`DEV-123` ou o link `…/browse/DEV-123`) numa mensagem mostra um **cartão** com título, status, tipo, prioridade e responsável. Código (`` `DEV-1` ``) é ignorado; até 3 cartões por mensagem.
+- Na **sala do ticket** (`dev-123`, a que o ticket-board cria), uma faixa no topo mostra o ticket com link para o Jira.
+- **Abrir a sala do ticket**: botão de conversa no cartão, ou Ctrl K e digitar `DEV-123` (ou colar o link). A primeira vez o relay posta o aviso com o link, e a sala aparece para todos.
+- **Quadro = board do Jira**: com a integração ligada, a aba Quadro mostra o sprint ativo do board do projeto (colunas e ordem do Jira, progresso, filtros por responsável e tipo). Arrastar o cartão para outra coluna (ou usar ← →) muda o status no Jira, pela transição do fluxo. Como o relay usa um token só, no Jira a mudança aparece como feita pela conta dona dele; quem moveu fica registrado na sala do ticket, se ela existir. As tarefas antigas do relay ficam na aba "Tarefas do relay".
+- MCP: `ver_ticket("DEV-123")` e `abrir_sala_ticket("DEV-123")` (devolve `dev-123` para usar em `enviar_mensagem`).
+- Configuração só por ambiente (na VM, em `/srv/vm/relay/servidor.env`; nunca no repo):
+
+  ```bash
+  RELAY_JIRA_SITE=minha-empresa.atlassian.net
+  RELAY_JIRA_EMAIL=conta@empresa.com
+  RELAY_JIRA_TOKEN=...          # id.atlassian.com → Security → API tokens
+  RELAY_JIRA_PROJETOS=DEV       # chaves aceitas, separadas por vírgula (a primeira dá o board)
+  RELAY_JIRA_BOARD=104          # opcional: id do board (sem ele, o primeiro board do projeto)
+  ```
+
+  Sem essas variáveis a integração fica desligada e as mensagens mostram só o texto. O servidor guarda cada ticket em cache por 5 min (ticket inexistente, 1 min).
+- API: `GET /jira` (ligado, projetos, site), `GET /jira/quadro` (`?atualizar=1` ignora o cache de 30 s), `POST /jira/tickets/DEV-123/mover` (`{"coluna": "<id>"}`; `409 jira_recusou` se o fluxo não deixa), `POST /jira/tickets/DEV-123/sala` (201 criou, 200 já existia) e `GET /jira/tickets/DEV-123` (`404 ticket_nao_encontrado`, `400 chave_invalida`, `502 jira_indisponivel`, `503 jira_desligado`).
+
+## Transcrição de chamadas (ata)
+
+- Na chamada, o botão de legenda (**Transcrever**) pede confirmação e liga a transcrição. Todos veem a faixa vermelha "Transcrevendo" e o participante **Transcrição** na chamada; qualquer um pode parar pela faixa. O relay avisa na sala quem ligou e quem parou.
+- Ao parar (ou quando a chamada acaba), o escriba transcreve na VPS com whisper.cpp e publica a **ata** como artefato da sala: quem falou o quê, em ordem, com horário. O áudio é apagado depois da ata.
+- Só roda na VPS, sem GPU: uma hora de chamada leva uns 40 min para virar ata com o modelo `small`. Detalhes, variáveis e como instalar o modelo em [transcricao/README.md](transcricao/README.md).
+
 ## API
 
 - `POST /mensagens` `{sala, de, texto, para?}`

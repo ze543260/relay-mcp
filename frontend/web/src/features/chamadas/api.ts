@@ -43,6 +43,10 @@ export function useChamada(sala: string) {
 
 export const pedirEntrada = (sala: string) => api<Entrada>(`${caminho(sala)}/entrar`, { metodo: "POST", corpo: {} });
 
+/** Liga/desliga a transcrição da chamada (só quem está nela). A faixa muda para todos pelos metadados da sala. */
+export const alternarTranscricao = (sala: string, ligar: boolean) =>
+  api<void>(`${caminho(sala)}/transcricao`, { metodo: "POST", corpo: { ligar } });
+
 /** URL do LiveKit para o cliente: relativa vira ws(s):// no mesmo host do relay. */
 export function urlLiveKit(url: string, local: Pick<Location, "protocol" | "host"> = window.location): string {
   if (/^wss?:\/\//.test(url)) return url;

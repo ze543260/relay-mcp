@@ -1,0 +1,84 @@
+# Na VM: /srv/vm/compose.yaml. Relay da equipe só na tailnet (IP tailscale da VM).
+# relay (Python) atende quase tudo; relay-api (Rust) já atende /chamadas*, com o LiveKit para a mídia.
+services:
+  relay:
+    build: ./relay
+    env_file: ./relay/servidor.env
+    environment:
+      RELAY_DB: /dados/relay.sqlite
+      RELAY_ARQUIVOS: /dados/arquivos
+      TZ: America/Sao_Paulo
+    volumes: [./relay/dados:/dados]
+    ports: ["100.112.90.56:8790:8790"]
+    restart: unless-stopped
+    mem_limit: 1g
+
+  relay-api:
+    build: ./api
+    env_file:
+      - ./relay/servidor.env
+      - ./livekit/livekit.env
+      # SMTP_USUARIO e SMTP_SENHA do OCI Email Delivery (chmod 600, só na VM).
+      - path: ./relay/smtp.env
+        required: false
+    environment:
+      # Links dos e-mails de convite e de senha.
+      RELAY_URL_PUBLICA: https://relay.rzone.stream
+      # Envio pelo OCI Email Delivery (a OCI bloqueia a porta 25 de saída da VM).
+      SMTP_HOST: smtp.email.sa-vinhedo-1.oci.oraclecloud.com
+      SMTP_PORTA: "587"
+      SMTP_TLS: starttls
+      EMAIL_DE: Relay <relay@rzone.stream>
+      RELAY_DB: /dados/relay.sqlite
+      RELAY_API_ENDERECO: 127.0.0.1:8791
+      LIVEKIT_URL: http://127.0.0.1:7880
+      LIVEKIT_URL_PUBLICA: /lk
+      RELAY_PY_URL: http://100.112.90.56:8790
+      RELAY_ESCRIBA_URL: http://127.0.0.1:8794
+      TZ: America/Sao_Paulo
+    volumes: [./relay/dados:/dados]
+    # Dono do relay.sqlite (o Python também escreve como 1000); com cap_drop ALL, root não escreveria.
+    user: "1000:1000"
+    # Rede do host: fala com o LiveKit em 127.0.0.1 e o Caddy (no host) chega em 127.0.0.1:8791.
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [relay, livekit]
+    restart: unless-stopped
+    mem_limit: 256m
+
+  livekit:
+    image: livekit/livekit-server:v1.9.1
+    command: ["--config", "/etc/livekit.yaml"]
+    env_file: ./livekit/livekit.env
+    volumes: [./livekit/livekit.yaml:/etc/livekit.yaml:ro]
+    # Rede do host: UDP 7882/TCP 7881 da mídia sem NAT do Docker.
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 1g
+
+  # Transcrição das chamadas (transcricao/): entra na chamada só quando alguém liga, grava cada microfone,
+  # roda o whisper.cpp na CPU e publica a ata na sala. Modelos baixados à mão em transcricao/modelos (ver README).
+  escriba:
+    build: ./transcricao/app
+    env_file: [./relay/servidor.env, ./livekit/livekit.env]
+    environment:
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      RELAY_PY_URL: http://100.112.90.56:8790
+      ESCRIBA_ENDERECO: 127.0.0.1:8794
+      ESCRIBA_MODELO: ggml-small-q5_1.bin
+      ESCRIBA_THREADS: "3"
+      TZ: America/Sao_Paulo
+    # Dono da pasta de dados (o vm.sh exporta o uid do runner); áudio só até a ata sair.
+    user: "${ESCRIBA_UID:-1001}:${ESCRIBA_GID:-1001}"
+    volumes: [./transcricao/dados:/dados, ./transcricao/modelos/ggml:/modelos:ro]
+    network_mode: host
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [livekit]
+    restart: unless-stopped
+    cpus: 3           # deixa 1 núcleo para o LiveKit e o relay durante a ata
+    mem_limit: 1536m

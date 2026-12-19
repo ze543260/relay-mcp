@@ -1,0 +1,17 @@
+# LiveKit (SFU das chamadas) na VM. Só pela tailnet: sinalização em 127.0.0.1:7880 atrás do Caddy (/lk),
+# mídia direto em 100.112.90.56 (tailscale0 está na zona trusted; nada aberto na public).
+# Chaves vêm de LIVEKIT_KEYS em livekit.env (gerado pelo deploy.sh, nunca no git).
+port: 7880
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  node_ip: 100.112.90.56
+  use_external_ip: false
+  interfaces:
+    includes: [tailscale0]
+webhook:
+  api_key: relay
+  urls: ["http://127.0.0.1:8791/chamadas/webhook"]
+logging:
+  level: info
