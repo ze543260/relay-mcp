@@ -86,6 +86,12 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
   Sem essas variáveis a integração fica desligada e as mensagens mostram só o texto. O servidor guarda cada ticket em cache por 5 min (ticket inexistente, 1 min).
 - API: `GET /jira` (ligado, projetos, site), `GET /jira/quadro` (`?atualizar=1` ignora o cache de 30 s), `POST /jira/tickets/DEV-123/mover` (`{"coluna": "<id>"}`; `409 jira_recusou` se o fluxo não deixa), `POST /jira/tickets/DEV-123/sala` (201 criou, 200 já existia) e `GET /jira/tickets/DEV-123` (`404 ticket_nao_encontrado`, `400 chave_invalida`, `502 jira_indisponivel`, `503 jira_desligado`).
 
+## Transcrição de chamadas (ata)
+
+- Na chamada, o botão de legenda (**Transcrever**) pede confirmação e liga a transcrição. Todos veem a faixa vermelha "Transcrevendo" e o participante **Transcrição** na chamada; qualquer um pode parar pela faixa. O relay avisa na sala quem ligou e quem parou.
+- Ao parar (ou quando a chamada acaba), o escriba transcreve na VPS com whisper.cpp e publica a **ata** como artefato da sala: quem falou o quê, em ordem, com horário. O áudio é apagado depois da ata.
+- Só roda na VPS, sem GPU: uma hora de chamada leva uns 40 min para virar ata com o modelo `small`. Detalhes, variáveis e como instalar o modelo em [transcricao/README.md](transcricao/README.md).
+
 ## API
 
 - `POST /mensagens` `{sala, de, texto, para?}`

@@ -15,9 +15,10 @@ for f in "$D/relay/servidor.env" "$D/livekit/livekit.env"; do
 done
 
 # Cópia de segurança do que está no ar (só código/config, sem dados nem segredos).
-mkdir -p "$D/relay/app" "$D/api" "$D/livekit"
+mkdir -p "$D/relay/app" "$D/api" "$D/livekit" "$D/transcricao/app" "$D/transcricao/dados" "$D/transcricao/modelos/ggml"
 cp -r --preserve=timestamps "$D/compose.yaml" "$D/relay/Dockerfile" "$D/livekit/livekit.yaml" "$ANTES/" 2>/dev/null || true
 cp -r --preserve=timestamps "$D/relay/app" "$ANTES/app"
+cp -r --preserve=timestamps "$D/transcricao/app" "$ANTES/transcricao"
 [[ -d $D/api ]] && cp -r --preserve=timestamps "$D/api" "$ANTES/api"
 
 servicos=(relay)
@@ -28,6 +29,12 @@ mkdir -p "$D/relay/app/frontend/web"
 rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$SRC/relay_jira.py" "$D/relay/app/"
 # avatares/ pode ter arquivos postos à mão na VM (fora do repo): o --delete não os apaga (P = protect), mas o build ainda os atualiza.
 rsync -rlt --delete --filter "P avatares/" "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
+if [[ -f $SRC/transcricao/escriba.py ]]; then
+  rsync -rlt --delete --exclude __pycache__ --exclude README.md "$SRC/transcricao/" "$D/transcricao/app/"
+  [[ -f $D/transcricao/modelos/ggml/ggml-small-q5_1.bin ]] && servicos+=(escriba) \
+    || echo "::warning::sem o modelo em $D/transcricao/modelos/ggml: escriba não sobe (ver transcricao/README.md)"
+fi
+export ESCRIBA_UID=$(id -u) ESCRIBA_GID=$(id -g)
 if [[ -d $SRC/api ]]; then
   rsync -rlt --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
   servicos+=(relay-api livekit)
@@ -55,6 +62,7 @@ fi
 echo "::error::relay não respondeu em $SAUDE; voltando a versão anterior"
 rm -rf "$D/relay/app" && cp -r --preserve=timestamps "$ANTES/app" "$D/relay/app"
 [[ -d $ANTES/api ]] && { rm -rf "$D/api"; cp -r --preserve=timestamps "$ANTES/api" "$D/api"; }
+[[ -d $ANTES/transcricao ]] && { rm -rf "$D/transcricao/app"; cp -r --preserve=timestamps "$ANTES/transcricao" "$D/transcricao/app"; }
 [[ -f $ANTES/compose.yaml ]] && cp -r --preserve=timestamps "$ANTES/compose.yaml" "$D/"
 [[ -f $ANTES/Dockerfile ]] && cp -r --preserve=timestamps "$ANTES/Dockerfile" "$D/relay/"
 [[ -f $ANTES/livekit.yaml ]] && cp -r --preserve=timestamps "$ANTES/livekit.yaml" "$D/livekit/"

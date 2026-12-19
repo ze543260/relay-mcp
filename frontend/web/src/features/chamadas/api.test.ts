@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ErroApi } from "@/shared/api/cliente";
 import { semServicoDeChamadas, urlLiveKit } from "./api";
+import { lerTranscricao } from "./estado";
 
 describe("urlLiveKit", () => {
   it("mantém URL absoluta", () => {
@@ -17,5 +18,16 @@ describe("semServicoDeChamadas", () => {
     expect(semServicoDeChamadas(new ErroApi(404, "rota", null, null))).toBe(true);
     expect(semServicoDeChamadas(new ErroApi(404, "sala_invalida", null, null))).toBe(false);
     expect(semServicoDeChamadas(new ErroApi(502, "chamadas_indisponiveis", null, null))).toBe(false);
+  });
+});
+
+describe("lerTranscricao", () => {
+  it("lê os metadados da sala e trata o resto como desligada", () => {
+    expect(lerTranscricao('{"transcricao":{"por":"José","desde":1766100000}}')).toEqual({ por: "José", desde: 1766100000 });
+    expect(lerTranscricao("{}")).toBeNull();
+    expect(lerTranscricao("")).toBeNull();
+    expect(lerTranscricao(undefined)).toBeNull();
+    expect(lerTranscricao("não é json")).toBeNull();
+    expect(lerTranscricao('{"transcricao":null}')).toBeNull();
   });
 });
