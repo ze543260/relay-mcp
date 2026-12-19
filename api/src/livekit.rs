@@ -253,6 +253,14 @@ impl LiveKit {
         Ok(lista)
     }
 
+    /// Troca os metadados da sala (JSON livre). `false` = a sala não existe (ninguém na chamada).
+    /// Todos os participantes recebem a mudança na hora (`RoomMetadataChanged`): é assim que a faixa
+    /// "transcrevendo" aparece e some para todo mundo.
+    pub async fn definir_metadados(&self, sala: &str, metadados: &str) -> Resultado<bool> {
+        let corpo = serde_json::json!({ "room": sala, "metadata": metadados });
+        Ok(self.twirp("UpdateRoomMetadata", self.token_admin(sala, false)?, corpo).await?.is_some())
+    }
+
     /// Webhook: `Authorization` é um JWT da nossa chave com o sha256 (base64) do corpo. Sem isso, recusa.
     pub fn verificar_webhook(&self, autorizacao: &str, corpo: &[u8]) -> Option<EventoWebhook> {
         let jwt = autorizacao.strip_prefix("Bearer ").unwrap_or(autorizacao).trim();

@@ -3,6 +3,7 @@
 //! - `GET  /chamadas`                → salas com gente em chamada agora
 //! - `GET  /chamadas/{sala}`         → quem está na chamada da sala
 //! - `POST /chamadas/{sala}/entrar`  → token do LiveKit para entrar
+//! - `POST /chamadas/{sala}/transcricao` → liga/desliga a transcrição (`{"ligar": bool}`), só quem está na chamada
 //! - `POST /chamadas/webhook`        → eventos do LiveKit (assinados): avisa a sala quando a chamada começa e acaba
 
 use std::sync::Arc;
@@ -93,6 +94,57 @@ pub async fn entrar(State(estado): State<Arc<Estado>>, Path(sala): Path<String>,
     let token = estado.livekit.token_entrada(&sala, &nome, &exibicao)?;
 
     Ok(Json(Entrada { url: estado.livekit_publica.clone(), token, sala, identidade: nome, nome_exibicao: exibicao }))
+}
+
+#[derive(Deserialize)]
+pub struct PedidoTranscricao {
+    ligar: bool,
+    /// Só para o token mestre direto, como em `entrar`.
+    de: Option<String>,
+}
+
+fn epoca() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Metadados da sala com a transcrição ligada: o web mostra a faixa "transcrevendo" para todos e o escriba
+/// só grava enquanto isto estiver lá.
+fn metadados_transcricao(por: &str) -> String {
+    serde_json::json!({ "transcricao": { "por": por, "desde": epoca() } }).to_string()
+}
+
+/// Liga ou desliga a transcrição. Só quem está na chamada pode (qualquer um deles pode parar).
+/// Ligar: metadados primeiro (a faixa aparece antes de qualquer gravação), depois o escriba entra.
+/// Se o escriba não responder, os metadados voltam e ninguém fica achando que está sendo transcrito.
+pub async fn transcricao(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, headers: HeaderMap,
+                         Json(pedido): Json<PedidoTranscricao>) -> Resultado<StatusCode> {
+    validar_sala(&sala)?;
+    let (_, nomes) = quem_e_apelido(&estado, headers, Method::POST, Some(pedido.de.unwrap_or_default())).await?;
+    let (nome, apelido) = nomes.expect("pedido com nome");
+    let exibicao = apelido.unwrap_or_else(|| nome.clone());
+    let participantes = estado.livekit.participantes(&sala).await?;
+    if !participantes.iter().any(|p| p.nome == nome) {
+        return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "fora_da_chamada", "Só quem está na chamada liga ou para a transcrição."));
+    }
+    let metadados = if pedido.ligar { metadados_transcricao(&exibicao) } else { "{}".to_owned() };
+    if !estado.livekit.definir_metadados(&sala, &metadados).await? {
+        return Err(ErroHttp::novo(StatusCode::NOT_FOUND, "sem_chamada", "Não há chamada nesta sala."));
+    }
+    if pedido.ligar {
+        if let Err(e) = estado.chamar_escriba(&sala).await {
+            tracing::warn!("transcrição em {sala}: {e}");
+            let _ = estado.livekit.definir_metadados(&sala, "{}").await;
+            return Err(ErroHttp::novo(StatusCode::SERVICE_UNAVAILABLE, "transcricao_indisponivel",
+                                      "O serviço de transcrição não respondeu. Nada foi gravado."));
+        }
+    }
+    let texto = if pedido.ligar {
+        format!("🔴 **{exibicao}** ligou a transcrição da chamada. Todos na chamada veem o aviso e qualquer um pode parar; a ata sai aqui no fim.")
+    } else {
+        format!("⏹️ **{exibicao}** parou a transcrição. A ata sai aqui quando terminar de processar.")
+    };
+    estado.avisar_sala(&sala, &texto).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Chamada em andamento, do ponto de vista dos avisos na sala.

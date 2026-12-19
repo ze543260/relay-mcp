@@ -22,6 +22,7 @@ services:
       LIVEKIT_URL: http://127.0.0.1:7880
       LIVEKIT_URL_PUBLICA: /lk
       RELAY_PY_URL: http://100.112.90.56:8790
+      RELAY_ESCRIBA_URL: http://127.0.0.1:8792
       TZ: America/Sao_Paulo
     volumes: [./relay/dados:/dados]
     # Rede do host: fala com o LiveKit em 127.0.0.1 e o Caddy (no host) chega em 127.0.0.1:8791.
@@ -42,3 +43,28 @@ services:
     network_mode: host
     restart: unless-stopped
     mem_limit: 1g
+
+  # Transcrição das chamadas (transcricao/): entra na chamada só quando alguém liga, grava cada microfone,
+  # roda o whisper.cpp na CPU e publica a ata na sala. Modelos baixados à mão em transcricao/modelos (ver README).
+  escriba:
+    build: ./transcricao/app
+    env_file: [./relay/servidor.env, ./livekit/livekit.env]
+    environment:
+      LIVEKIT_URL: ws://127.0.0.1:7880
+      RELAY_PY_URL: http://100.112.90.56:8790
+      ESCRIBA_ENDERECO: 127.0.0.1:8792
+      ESCRIBA_MODELO: ggml-small-q5_1.bin
+      ESCRIBA_THREADS: "3"
+      TZ: America/Sao_Paulo
+    # Dono da pasta de dados (o vm.sh exporta o uid do runner); áudio só até a ata sair.
+    user: "${ESCRIBA_UID:-1001}:${ESCRIBA_GID:-1001}"
+    volumes: [./transcricao/dados:/dados, ./transcricao/modelos/ggml:/modelos:ro]
+    network_mode: host
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on: [livekit]
+    restart: unless-stopped
+    cpus: 3           # deixa 1 núcleo para o LiveKit e o relay durante a ata
+    mem_limit: 1536m

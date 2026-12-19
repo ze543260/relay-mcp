@@ -12,6 +12,7 @@ import {
   type PessoaNaChamada, type TelaCompartilhada,
 } from "./estado";
 import { textosChamada as t } from "./textos";
+import { BotaoTranscricao, FaixaTranscricao } from "./Transcricao";
 
 /** Botão do topo da sala: entra (ou começa) a chamada desta sala. Some onde o serviço de chamadas não existe. */
 export function BotaoChamada({ sala }: { sala: string }) {
@@ -115,12 +116,14 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
               {ch.compartilhando ? <MonitorOffIcon /> : <MonitorUpIcon />}
             </Button>
           )}
+          <BotaoTranscricao />
           <Button variant="destructive" size="icon" className="size-11 md:size-8" aria-label={t.sair} title={t.sair}
             onClick={() => void sairDaChamada()}>
             <PhoneOffIcon />
           </Button>
         </div>
       </div>
+      <FaixaTranscricao />
       {outrasTelas.length > 0 && (
         <div className="mt-2 flex flex-col gap-2 md:flex-row">
           {outrasTelas.map((x) => <Tela key={x.identidade} tela={x} />)}
