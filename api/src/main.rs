@@ -1,14 +1,13 @@
 //! relay-api: o pedaço do relay que já roda em Rust.
 //!
 //! Convive com o relay_server.py: o proxy (Caddy na VPS, Vite em dev) manda para cá só as rotas já migradas
-//! (hoje: `/chamadas*`, o login `/sessao`, as contas com senha `/conta*`, `/pilha*`, `GET /arquivos` e
-//! `GET /arquivos/{id}/info`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
+//! (hoje: `/chamadas*`, o login `/sessao`, as contas com senha `/conta*`, `/pilha*`, `GET /arquivos`,
+//! `GET /arquivos/{id}/info`, `/espacos*`, `/canais*` e `/agentes/{nome}/escopos`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
 //! cookie valem igual nos dois. Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
 
-// Regra de acesso a canal e escopos: as rotas que a usam chegam no PR 3 da Fase 0 (docs/PLANO-FASE0.md).
-#[allow(dead_code)]
 mod acesso;
 mod arquivos;
+mod canais;
 mod auth;
 mod chamadas;
 mod comum;
@@ -28,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{header, HeaderValue};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde_json::json;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -53,6 +52,8 @@ pub struct Estado {
     pub correio: correio::Correio,
     /// Endereço do web nos links dos e-mails (nunca o `Host` do pedido, que o cliente escolhe).
     pub url_publica: String,
+    /// `RELAY_CANAL_PRIVADO=1` libera criar canal privado (só depois da trava do relay_server.py em produção).
+    pub canal_privado: bool,
     /// Serviço de transcrição (transcricao/escriba.py), só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
     pub escriba: Option<String>,
     http: reqwest::Client,
@@ -123,6 +124,14 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/pilha/proxima", post(pilha::proxima))
         .route("/arquivos", get(arquivos::da_sala))
         .route("/arquivos/{id}/info", get(arquivos::info))
+        .route("/espacos", get(canais::espacos))
+        .route("/espacos/{id}/membros", get(canais::espaco_membros).post(canais::espaco_por))
+        .route("/espacos/{id}/membros/{nome}", patch(canais::espaco_mudar).delete(canais::espaco_tirar))
+        .route("/canais", get(canais::canais).post(canais::canal_criar))
+        .route("/canais/{nome}", get(canais::canal_ver).patch(canais::canal_alterar))
+        .route("/canais/{nome}/membros", get(canais::canal_membros).post(canais::canal_por))
+        .route("/canais/{nome}/membros/{membro}", delete(canais::canal_tirar))
+        .route("/agentes/{nome}/escopos", get(canais::escopos_ver).put(canais::escopos_definir))
         .fallback(|m: axum::http::Method, u: axum::http::Uri| async move {
             ErroHttp::novo(axum::http::StatusCode::NOT_FOUND, "rota", format!("Rota {m} {} não existe.", u.path()))
         })
@@ -161,6 +170,7 @@ async fn main() {
             eprintln!("e-mail: {e}");
             std::process::exit(2)
         }),
+        canal_privado: env("RELAY_CANAL_PRIVADO", "0") == "1",
         url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
         escriba: std::env::var("RELAY_ESCRIBA_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
         http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),

@@ -27,6 +27,9 @@ ROTAS_RS = [
     (None, re.compile(r"/pilha(/.*)?")),
     ("GET", re.compile(r"/arquivos")),
     ("GET", re.compile(r"/arquivos/[\w-]+/info")),
+    (None, re.compile(r"/espacos(/.*)?")),
+    (None, re.compile(r"/canais(/.*)?")),
+    (None, re.compile(r"/agentes/[^/]+/escopos")),
 ]
 
 
@@ -45,7 +48,7 @@ def _subir() -> str | None:
         porta = s.getsockname()[1]
     env = {**os.environ, "RELAY_DB": os.environ["RELAY_DB"], "RELAY_TOKEN": TOKEN, "RELAY_API_ENDERECO": f"127.0.0.1:{porta}",
            "RELAY_PY_URL": URL, "LIVEKIT_API_KEY": "teste", "LIVEKIT_API_SECRET": "segredo-de-teste-0123456789abcdef",
-           "RUST_LOG": "warn"}
+           "RUST_LOG": "warn", "RELAY_CANAL_PRIVADO": "1"}
     proc = subprocess.Popen([binario], env=env, stdout=subprocess.DEVNULL)
     atexit.register(proc.terminate)
     url = f"http://127.0.0.1:{porta}"
