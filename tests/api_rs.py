@@ -30,6 +30,10 @@ ROTAS_RS = [
     (None, re.compile(r"/espacos(/.*)?")),
     (None, re.compile(r"/canais(/.*)?")),
     (None, re.compile(r"/agentes/[^/]+/escopos")),
+    (None, re.compile(r"/salas")),
+    (None, re.compile(r"/mensagens(/.*)?")),
+    (None, re.compile(r"/digitando")),
+    (None, re.compile(r"/leituras")),
 ]
 
 

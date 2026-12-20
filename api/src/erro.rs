@@ -9,11 +9,18 @@ pub struct ErroHttp {
     pub status: StatusCode,
     pub codigo: &'static str,
     pub detalhe: String,
+    /// Segundos para tentar de novo (vira o header `Retry-After`), como no Python.
+    pub retry_after: Option<u64>,
 }
 
 impl ErroHttp {
     pub fn novo(status: StatusCode, codigo: &'static str, detalhe: impl Into<String>) -> Self {
-        Self { status, codigo, detalhe: detalhe.into() }
+        Self { status, codigo, detalhe: detalhe.into(), retry_after: None }
+    }
+
+    pub fn tentar_em(mut self, segundos: u64) -> Self {
+        self.retry_after = Some(segundos);
+        self
     }
 
     pub fn interno(contexto: &str, causa: impl std::fmt::Display) -> Self {
@@ -35,6 +42,7 @@ fn titulo(status: StatusCode) -> &'static str {
         404 => "Não encontrado",
         409 => "Conflito",
         413 => "Grande demais",
+        422 => "Conteúdo recusado",
         429 => "Muitas tentativas",
         502 => "Serviço indisponível",
         503 => "Serviço indisponível",
@@ -50,6 +58,9 @@ impl IntoResponse for ErroHttp {
         });
         let mut r = (self.status, corpo.to_string()).into_response();
         r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/problem+json; charset=utf-8"));
+        if let Some(s) = self.retry_after {
+            r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(s));
+        }
         r
     }
 }

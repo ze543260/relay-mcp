@@ -1,6 +1,6 @@
 # Na VM: /srv/vm/compose.yaml. Relay da equipe só na tailnet (IP tailscale da VM).
 # relay (Python) atende quase tudo; relay-api (Rust) já atende /chamadas* (com o LiveKit para a mídia), /sessao, /conta*, /pilha*,
-# GET /arquivos, GET /arquivos/*/info, /espacos*, /canais* e /agentes/*/escopos. As rotas do Caddy no host estão no README (seção relay-api).
+# GET /arquivos, GET /arquivos/*/info, /espacos*, /canais*, /agentes/*/escopos, /salas, /mensagens*, /digitando e /leituras. As rotas do Caddy no host estão no README (seção relay-api).
 services:
   relay:
     build: ./relay
@@ -31,6 +31,8 @@ services:
       SMTP_TLS: starttls
       EMAIL_DE: Relay <relay@rzone.stream>
       RELAY_DB: /dados/relay.sqlite
+      # Apagar mensagem apaga os anexos do disco (mesma pasta do Python).
+      RELAY_ARQUIVOS: /dados/arquivos
       RELAY_API_ENDERECO: 127.0.0.1:8791
       LIVEKIT_URL: http://127.0.0.1:7880
       LIVEKIT_URL_PUBLICA: /lk

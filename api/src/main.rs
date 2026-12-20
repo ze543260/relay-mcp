@@ -2,8 +2,9 @@
 //!
 //! Convive com o relay_server.py: o proxy (Caddy na VPS, Vite em dev) manda para cá só as rotas já migradas
 //! (hoje: `/chamadas*`, o login `/sessao`, as contas com senha `/conta*`, `/pilha*`, `GET /arquivos`,
-//! `GET /arquivos/{id}/info`, `/espacos*`, `/canais*` e `/agentes/{nome}/escopos`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
-//! cookie valem igual nos dois. Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
+//! `GET /arquivos/{id}/info`, `/espacos*`, `/canais*`, `/agentes/{nome}/escopos`, `/salas`, `/mensagens*`, `/digitando`
+//! e `/leituras`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e cookie valem igual
+//! nos dois; o que o Python escreve acorda o SSE daqui pelo vigia de `PRAGMA data_version` (tempo_real.rs). Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
 
 mod acesso;
 mod arquivos;
@@ -17,8 +18,10 @@ mod email;
 mod erro;
 mod esquema;
 mod livekit;
+mod mensagens;
 mod pilha;
 mod sessao;
+mod tempo_real;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -54,6 +57,10 @@ pub struct Estado {
     pub url_publica: String,
     /// `RELAY_CANAL_PRIVADO=1` libera criar canal privado (só depois da trava do relay_server.py em produção).
     pub canal_privado: bool,
+    /// Long-poll, SSE e "digitando" (as rotas de mensagem vieram do Python na Fase 0, PR 4).
+    pub tempo_real: Arc<tempo_real::TempoReal>,
+    /// Pasta dos anexos (a mesma do Python): apagar mensagem apaga os arquivos dela.
+    pub pasta_arquivos: PathBuf,
     /// Serviço de transcrição (transcricao/escriba.py), só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
     pub escriba: Option<String>,
     http: reqwest::Client,
@@ -102,7 +109,7 @@ fn obrigatoria(nome: &str) -> String {
 }
 
 pub fn rotas(estado: Arc<Estado>) -> Router {
-    Router::new()
+    let normais = Router::new()
         .route("/chamadas/saude", get(|| async { Json(json!({ "ok": true, "servico": "relay-api", "versao": env!("CARGO_PKG_VERSION") })) }))
         .route("/chamadas", get(chamadas::listar))
         .route("/chamadas/{sala}", get(chamadas::ver))
@@ -132,12 +139,19 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/canais/{nome}/membros", get(canais::canal_membros).post(canais::canal_por))
         .route("/canais/{nome}/membros/{membro}", delete(canais::canal_tirar))
         .route("/agentes/{nome}/escopos", get(canais::escopos_ver).put(canais::escopos_definir))
+        .layer(RequestBodyLimitLayer::new(16 * 1024))
+        .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(15)));
+    // Mensagens: corpo de até 64 KB (o handler devolve o 413 do contrato) e sem o teto de 15 s, porque o
+    // long-poll espera até 300 s e o SSE fica aberto até 30 min.
+    let mensagens = mensagens::rotas()
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(256 * 1024));
+    normais
+        .merge(mensagens)
         .fallback(|m: axum::http::Method, u: axum::http::Uri| async move {
             ErroHttp::novo(axum::http::StatusCode::NOT_FOUND, "rota", format!("Rota {m} {} não existe.", u.path()))
         })
-        .layer(RequestBodyLimitLayer::new(16 * 1024))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
-        .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(15)))
         .with_state(estado)
 }
 
@@ -171,6 +185,8 @@ async fn main() {
             std::process::exit(2)
         }),
         canal_privado: env("RELAY_CANAL_PRIVADO", "0") == "1",
+        tempo_real: Arc::new(tempo_real::TempoReal::novo(env("RELAY_MAX_ESPERAS", "64").parse().unwrap_or(64))),
+        pasta_arquivos: PathBuf::from(env("RELAY_ARQUIVOS", "arquivos")),
         url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
         escriba: std::env::var("RELAY_ESCRIBA_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
         http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),
@@ -187,6 +203,8 @@ async fn main() {
         eprintln!("migrar esquema (espaços e canais): {e}");
         std::process::exit(2);
     }
+
+    estado.tempo_real.vigiar(estado.db.clone());
 
     let ouvinte = tokio::net::TcpListener::bind(endereco).await.expect("abrir porta");
     tracing::info!("relay-api em http://{endereco} (LiveKit {})", estado.livekit.url_interna);

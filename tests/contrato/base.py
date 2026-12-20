@@ -9,6 +9,8 @@ Contra servidor externo a suíte CRIA agentes, salas e mensagens (nomes com sufi
 os agentes no fim. Nunca rode contra o relay de produção.
 
 `RELAY_SERVIDOR=<caminho>` troca o script Python que sobe localmente (útil para testar uma variante).
+`RELAY_API_BIN=<binário>` sobe também o relay-api (Rust) e roteia como o Caddy (roteador.py): a suíte passa a
+testar as rotas migradas no Rust.
 
 Rodar: python -m unittest discover -s tests/contrato
 """
@@ -41,6 +43,25 @@ def _porta_livre() -> int:
         return s.getsockname()[1]
 
 
+def _subir_rust(env: dict[str, str]) -> str:
+    """relay-api no mesmo banco do Python local (RELAY_API_BIN). Devolve a URL dele."""
+    porta = _porta_livre()
+    env_rs = {**env, "RELAY_API_ENDERECO": f"127.0.0.1:{porta}", "LIVEKIT_API_KEY": "teste",
+              "LIVEKIT_API_SECRET": "segredo-de-teste-0123456789abcdef", "RUST_LOG": "warn", "RELAY_CANAL_PRIVADO": "1"}
+    proc = subprocess.Popen([os.environ["RELAY_API_BIN"]], env=env_rs, stdout=subprocess.DEVNULL)
+    atexit.register(proc.terminate)
+    limite = time.monotonic() + 15
+    while time.monotonic() < limite:
+        if proc.poll() is not None:
+            raise RuntimeError("relay-api saiu ao subir")
+        try:
+            socket.create_connection(("127.0.0.1", porta), 0.2).close()
+            return f"http://127.0.0.1:{porta}"
+        except OSError:
+            time.sleep(0.05)
+    raise RuntimeError("relay-api não abriu a porta em 15 s")
+
+
 def _subir_local() -> tuple[str, str]:
     pasta = tempfile.mkdtemp(prefix="relay-contrato-")
     token = "mestre-" + secrets.token_hex(8)
@@ -66,7 +87,12 @@ def _subir_local() -> tuple[str, str]:
             raise RuntimeError("relay_server.py saiu: " + (proc.stderr.read() or b"").decode(errors="replace")[-2000:])
         try:
             socket.create_connection(("127.0.0.1", porta), 0.2).close()
-            return f"http://127.0.0.1:{porta}", token
+            url = f"http://127.0.0.1:{porta}"
+            if os.environ.get("RELAY_API_BIN"):
+                # Python e Rust no mesmo banco, atrás de um roteador que faz o papel do Caddy.
+                import roteador
+                url = roteador.subir(url, _subir_rust(env))
+            return url, token
         except OSError:
             time.sleep(0.05)
     raise RuntimeError("relay_server.py não abriu a porta em 15 s")
