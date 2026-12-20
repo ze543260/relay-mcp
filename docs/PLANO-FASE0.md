@@ -154,8 +154,8 @@ Tem que vir junto, porque é contrato: idempotência por `client_id`, `reply_to`
 | PR | Conteúdo | Corte no Caddy |
 |---|---|---|
 | 1 | Rust: `migracao_rust`, migrações 1–3, backfill; módulo `acesso.rs` (regra 4.3 + escopos) com testes unitários | — |
-| 2 | Python: trava da seção 5 (`exigir_acesso`, filtro nas listagens, criação automática de canal, 403 por escopo) | — |
-| 3 | Rust: rotas de 6.1 (espaços, canais, membros, escopos); `RELAY_CANAL_PRIVADO` liga | `/espacos*`, `/canais*`, `/agentes/*/escopos` |
+| 2 | Python: trava da seção 5 (`exigir_acesso`, filtro nas listagens, criação automática de canal, 403 por escopo); agente novo entra no espaço padrão; migração Rust 4 põe no espaço os agentes criados entre o PR 1 e o PR 2 | — |
+| 3 | Rust: rotas de 6.1 (espaços, canais, membros, escopos); aplicar `acesso.rs` nas rotas que já estão no Rust e leem sala (`GET /arquivos`, `/arquivos/{id}/info`, `/pilha*`); só então `RELAY_CANAL_PRIVADO` liga | `/espacos*`, `/canais*`, `/agentes/*/escopos` |
 | 4 | Rust: mensagens, histórico, busca de mensagens, contexto, leituras, digitando + tempo real de 6.3; suíte de contrato verde contra o Rust | `/mensagens*`, `/salas`, `/digitando`, `/leituras` |
 | 5 | Contrato: testes novos em `tests/contrato/test_canais.py` e `test_escopos.py` (privado não vaza nem pelo Rust nem pelo Python, convidado, leitor, arquivado, token restrito leva 403 no Python) | — |
 | 6 | Web e Android: lista por espaço → canais, criar canal (público/privado), tópico, membros, arquivar; token com escopo na tela do agente | — |
