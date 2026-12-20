@@ -22,6 +22,10 @@ jobs:
       - run: cargo build --locked
         working-directory: api
       - run: python -m unittest discover -s tests -p 'test_*.py' -v
+      # Contrato: só o Python e depois Python + Rust atrás do roteador (o papel do Caddy), no mesmo banco.
+      - run: python -m unittest discover -s tests/contrato -v
+      - run: python -m unittest discover -s tests/contrato -v
+        env: { RELAY_API_BIN: api/target/debug/relay-api }
   web:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend/web } }

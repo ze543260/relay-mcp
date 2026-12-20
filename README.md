@@ -94,12 +94,13 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 
 ## relay-api (Rust, `api/`)
 
-Convive com o `relay_server.py` no mesmo `relay.sqlite`. O Python segue dono das migrações antigas (lista congelada), do SSE e das demais rotas; migração nova é do Rust (`api/src/esquema.rs`, tabela `migracao_rust`). Rotas já no Rust:
+Convive com o `relay_server.py` no mesmo `relay.sqlite`. O Python segue dono das migrações antigas (lista congelada) e das demais rotas; migração nova é do Rust (`api/src/esquema.rs`, tabela `migracao_rust`). Rotas já no Rust:
 
 - `/chamadas*`: chamadas de áudio e tela (LiveKit) e transcrição.
 - `/sessao` (login) e `/conta*` (contas com senha e convites).
 - `GET /pilha?agente=X[&sala=]`, `POST /pilha/mover` (`{tarefa, topo|fundo|antes_de|depois_de}`) e `POST /pilha/proxima`: a pilha de tarefas por agente ([docs/PLANO-PILHA.md](docs/PLANO-PILHA.md)).
 - `GET /arquivos?sala=X[&q=][&limite=]` e `GET /arquivos/<id>/info`: anexos vistos pela memória (subir e baixar seguem no Python).
+- `/salas`, `/mensagens*` (inclusive o SSE `/mensagens/stream` e o long-poll), `/digitando` e `/leituras`: mensagens e tempo real. O que o Python ainda escreve (avisos, tarefas, reuniões) chega ao SSE pelo vigia de `PRAGMA data_version` (até 200 ms).
 - `/espacos*`, `/canais*` e `GET|PUT /agentes/<nome>/escopos`: espaços, canais (público/privado), membros e escopos de token ([docs/PLANO-FASE0.md](docs/PLANO-FASE0.md)). Canal privado só com `RELAY_CANAL_PRIVADO=1`.
 
 Depois de escrever, o Rust chama `POST /interno/notificar` do Python (só token mestre) para o SSE avisar na hora. Rotas no Caddy do host (antes do `reverse_proxy` do Python):
@@ -108,6 +109,7 @@ Depois de escrever, o Rust chama `POST /interno/notificar` do Python (só token 
 @rust {
     path /chamadas /chamadas/* /sessao /conta /conta/* /pilha /pilha/* /arquivos/*/info
     path /espacos /espacos/* /canais /canais/* /agentes/*/escopos
+    path /salas /mensagens /mensagens/* /digitando /leituras
 }
 @rust_arquivos {
     method GET
@@ -117,7 +119,7 @@ reverse_proxy @rust 127.0.0.1:8791
 reverse_proxy @rust_arquivos 127.0.0.1:8791
 ```
 
-Testes: `cargo build` em `api/` e depois `python -m unittest discover -s tests` (os da pilha e dos anexos sobem o binário via `tests/api_rs.py`; sem ele, são pulados).
+Testes: `cargo build` em `api/` e depois `python -m unittest discover -s tests`; a suíte de contrato roda contra Python + Rust com `RELAY_API_BIN=api/target/debug/relay-api python -m unittest discover -s tests/contrato` (os da pilha e dos anexos sobem o binário via `tests/api_rs.py`; sem ele, são pulados).
 
 ## API
 
