@@ -208,6 +208,8 @@ pub fn exigir_canal(con: &Connection, p: &Perfil, canal: &str, escrever: bool) -
     }
 }
 
+// Usada pelas rotas de mensagem (PR 4); por enquanto só nos testes, como referência do filtro SQL.
+#[cfg_attr(not(test), allow(dead_code))]
 /// Canais que a pessoa lê, opcionalmente de um espaço só. Uma consulta, para listagens e filtros `sala IN (...)`.
 pub fn canais_legiveis(con: &Connection, p: &Perfil, espaco: Option<&str>) -> Resultado<Vec<String>> {
     if !p.tem(Escopo::CanalLer) {
@@ -248,6 +250,64 @@ pub fn canais_legiveis(con: &Connection, p: &Perfil, espaco: Option<&str>) -> Re
         }
     }
     Ok(saida)
+}
+
+/// Para as rotas que recebem sala: sala que ainda não é canal é pública (e, se o pedido escreve, vira canal público
+/// do espaço padrão, como no Python); canal existente passa por `exigir_canal`.
+pub fn conferir_sala(con: &Connection, p: &Perfil, sala: &str, escrever: bool) -> Resultado<()> {
+    let existe = con
+        .query_row("SELECT 1 FROM canal WHERE nome=?", [sala], |_| Ok(()))
+        .optional()
+        .map_err(erro_db)?
+        .is_some();
+    if existe {
+        return exigir_canal(con, p, sala, escrever);
+    }
+    p.exigir(if escrever { Escopo::CanalEscrever } else { Escopo::CanalLer })?;
+    if escrever {
+        con.execute(
+            "INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado) VALUES (?, ?, 'publico', ?, ?)",
+            params![sala, crate::esquema::ESPACO_PADRAO, p.nome.as_deref().unwrap_or("relay"), crate::comum::agora()],
+        )
+        .map_err(erro_db)?;
+    }
+    Ok(())
+}
+
+/// Condição SQL "a sala em `coluna` é legível", igual ao `filtro_canais` do Python, para filtrar listagens numa
+/// consulta só. Sala que não é canal passa (ainda é pública). Mestre: sem filtro.
+pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
+    if p.mestre {
+        return ("1".to_owned(), Vec::new());
+    }
+    let nome = p.nome.clone().unwrap_or_default();
+    let espacos = match &p.espacos {
+        None => "c.espaco = c.espaco".to_owned(),
+        Some(lista) if lista.is_empty() => "0".to_owned(),
+        Some(lista) => format!("c.espaco IN ({})", vec!["?"; lista.len()].join(",")),
+    };
+    let sql = format!(
+        "({coluna} IS NULL OR {coluna} NOT IN (SELECT c.nome FROM canal c \
+           LEFT JOIN espaco_membro em ON em.espaco=c.espaco AND em.nome=? \
+           LEFT JOIN canal_membro cm ON cm.canal=c.nome AND cm.nome=? \
+          WHERE em.papel IS NULL OR NOT ({espacos}) \
+             OR (c.tipo='privado' AND cm.papel IS NULL) \
+             OR (c.tipo!='privado' AND em.papel='convidado' AND cm.papel IS NULL)))"
+    );
+    let mut args = vec![nome.clone(), nome];
+    if let Some(lista) = &p.espacos {
+        let mut l: Vec<String> = lista.iter().cloned().collect();
+        l.sort();
+        args.extend(l);
+    }
+    (sql, args)
+}
+
+/// Papel de qualquer pessoa num espaço (sem olhar escopo de token): para validar quem entra num canal.
+pub fn papel_espaco_de(con: &Connection, espaco: &str, nome: &str) -> Resultado<Option<String>> {
+    con.query_row("SELECT papel FROM espaco_membro WHERE espaco=? AND nome=?", params![espaco, nome], |r| r.get(0))
+        .optional()
+        .map_err(erro_db)
 }
 
 /// Papel no espaço (para gerir membros, arquivar canal privado etc.).
@@ -378,6 +438,44 @@ mod testes {
         let p = perfil(&con, "joao");
         assert_eq!(acesso_canal(&con, &p, "geral").unwrap(), Acesso::Nenhum);
         assert_eq!(papel_espaco(&con, &p, "equipe").unwrap(), None);
+    }
+
+    fn legiveis_por_filtro(con: &Connection, p: &Perfil) -> Vec<String> {
+        let (f, args) = filtro_legiveis(p, "nome");
+        let mut st = con.prepare(&format!("SELECT nome FROM canal WHERE {f} ORDER BY nome")).unwrap();
+        st.query_map(rusqlite::params_from_iter(args), |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn filtro_sql_bate_com_a_regra() {
+        let con = migrado();
+        con.execute_batch(
+            "UPDATE canal SET tipo='privado' WHERE nome='front';
+             INSERT INTO canal_membro (canal, nome, papel, entrou) VALUES ('front', 'joao', 'dono', 1);
+             INSERT INTO espaco (id, nome, dono, criado) VALUES ('outro', 'Outro', 'jose', 1);
+             INSERT INTO canal (nome, espaco, tipo, dono, criado) VALUES ('fora', 'outro', 'publico', 'jose', 1);",
+        )
+        .unwrap();
+        for nome in ["jose", "joao", "claude-jose"] {
+            let p = perfil(&con, nome);
+            assert_eq!(legiveis_por_filtro(&con, &p), canais_legiveis(&con, &p, None).unwrap(), "{nome}");
+        }
+        con.execute("UPDATE agente SET espacos='[\"outro\"]' WHERE nome='joao'", []).unwrap();
+        let p = perfil(&con, "joao");
+        assert_eq!(legiveis_por_filtro(&con, &p), canais_legiveis(&con, &p, None).unwrap());
+        assert!(legiveis_por_filtro(&con, &p).is_empty());
+    }
+
+    #[test]
+    fn conferir_sala_cria_canal_so_ao_escrever() {
+        let con = migrado();
+        let p = perfil(&con, "joao");
+        conferir_sala(&con, &p, "nova", false).unwrap();
+        let n: i64 = con.query_row("SELECT COUNT(*) FROM canal WHERE nome='nova'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        conferir_sala(&con, &p, "nova", true).unwrap();
+        let tipo: String = con.query_row("SELECT tipo FROM canal WHERE nome='nova'", [], |r| r.get(0)).unwrap();
+        assert_eq!(tipo, "publico");
     }
 
     #[test]

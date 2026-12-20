@@ -13,6 +13,7 @@ use rusqlite::{params_from_iter, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::acesso::{self, Perfil};
 use crate::comum::{self, erro_db, iso};
 use crate::erro::{ErroHttp, Resultado};
 use crate::Estado;
@@ -42,6 +43,11 @@ pub async fn info(State(estado): State<Arc<Estado>>, Path(id): Path<String>, hea
             .optional()
             .map_err(erro_db)?;
         let (nome, tipo, tamanho, dono, para, autor, criado, msg_id, sala) = linha.ok_or_else(inexistente)?;
+        // Anexo de canal que a pessoa não lê: some (404), como a mensagem.
+        if let Some(sala) = sala.as_deref() {
+            let p = Perfil::carregar(con, &quem)?;
+            acesso::conferir_sala(con, &p, sala, false).map_err(|_| inexistente())?;
+        }
         // Anexo de mensagem privada segue a regra da mensagem: só quem mandou, quem recebeu e o admin.
         if let Some(para) = para.filter(|p| !p.is_empty()) {
             let nome_quem = quem.nome.as_deref();
@@ -73,7 +79,8 @@ pub async fn da_sala(State(estado): State<Arc<Estado>>, headers: HeaderMap, Quer
     }
     .clamp(1, 200);
     let termo: String = f.q.unwrap_or_default().trim().to_lowercase().chars().take(200).collect();
-    let corpo = comum::com_banco(&estado, headers, Method::GET, move |con, _quem| {
+    let corpo = comum::com_banco(&estado, headers, Method::GET, move |con, quem| {
+        acesso::conferir_sala(con, &Perfil::carregar(con, &quem)?, &sala, false)?;
         let mut filtro = vec!["m.sala=?", "m.para IS NULL"];
         let mut args: Vec<Sql> = vec![sala.into()];
         if !termo.is_empty() {

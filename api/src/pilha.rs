@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::auth::{self, Quem};
+use crate::acesso::{self, Perfil};
 use crate::comum::{self, agora, erro_db, iso, LIMITE_PAGINA};
 use crate::erro::{ErroHttp, Resultado};
 use crate::Estado;
@@ -142,9 +143,15 @@ fn tarefa_completa(con: &Connection, tid: i64) -> Resultado<Value> {
 }
 
 /// `_itens_da_pilha`: tarefas abertas do agente, com posição e o resumo do pedido de fluxo que acompanham.
-fn itens_da_pilha(con: &Connection, agente: &str, sala: Option<&str>) -> Resultado<Vec<Value>> {
+/// `quem_ve`: só as tarefas de canais que essa pessoa lê (Fase 0). `None` só para renumerar a pilha inteira.
+fn itens_da_pilha(con: &Connection, agente: &str, sala: Option<&str>, quem_ve: Option<&Perfil>) -> Resultado<Vec<Value>> {
+    let legiveis = quem_ve.map(|p| acesso::filtro_legiveis(p, "t.sala"));
     let mut filtro = vec!["t.responsavel=?", "t.status IN ('a_fazer','fazendo','revisao')"];
     let mut args: Vec<Sql> = vec![agente.to_owned().into()];
+    if let Some((sql, a)) = &legiveis {
+        filtro.push(sql.as_str());
+        args.extend(a.iter().cloned().map(Sql::from));
+    }
     if let Some(sala) = sala {
         filtro.push("t.sala=?");
         args.push(sala.to_owned().into());
@@ -263,6 +270,19 @@ pub struct FiltroPilha {
     sala: Option<String>,
 }
 
+/// Trava da Fase 0: a pilha é de tarefas e ainda não há escopo de tarefa, então token restrito não entra;
+/// a sala pedida tem de ser legível (ou gravável, para mover).
+fn perfil_da_pilha(con: &Connection, quem: &crate::auth::Quem, sala: Option<&str>, escrever: bool) -> Resultado<Perfil> {
+    let p = Perfil::carregar(con, quem)?;
+    if p.restrito() {
+        return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "escopo_insuficiente", "Token com escopo restrito não usa a pilha."));
+    }
+    if let Some(sala) = sala {
+        acesso::conferir_sala(con, &p, sala, escrever)?;
+    }
+    Ok(p)
+}
+
 pub async fn ver(State(estado): State<Arc<Estado>>, headers: HeaderMap, Query(q): Query<FiltroPilha>) -> Resultado<Json<Value>> {
     let agente = q.agente.unwrap_or_default();
     agente_valido(&agente)?;
@@ -270,10 +290,11 @@ pub async fn ver(State(estado): State<Arc<Estado>>, headers: HeaderMap, Query(q)
     if let Some(s) = &sala {
         comum::validar_sala(s)?;
     }
-    let (corpo, mudou) = comum::com_banco(&estado, headers, Method::GET, move |con, _quem| {
+    let (corpo, mudou) = comum::com_banco(&estado, headers, Method::GET, move |con, quem| {
+        let p = perfil_da_pilha(con, &quem, sala.as_deref(), false)?;
         let tx = con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(erro_db)?;
         let mudou = expirar_pedidos(&tx)?;
-        let itens = itens_da_pilha(&tx, &agente, sala.as_deref())?;
+        let itens = itens_da_pilha(&tx, &agente, sala.as_deref(), Some(&p))?;
         tx.commit().map_err(erro_db)?;
         Ok((json!({ "agente": agente, "itens": itens }), mudou))
     })
@@ -302,6 +323,7 @@ pub async fn mover(State(estado): State<Arc<Estado>>, headers: HeaderMap, corpo:
                                       "A tarefa não está na pilha de ninguém (sem responsável ou já feita)."));
         };
         pode_mexer(&tx, &quem, &dono)?;
+        perfil_da_pilha(&tx, &quem, Some(&sala), true)?;
         let referencia = c.get("antes_de").or_else(|| c.get("depois_de"));
         let pos = if comum::verdade(c.get("topo")) {
             posicao_na_pilha(&tx, &dono, true)?
@@ -309,7 +331,7 @@ pub async fn mover(State(estado): State<Arc<Estado>>, headers: HeaderMap, corpo:
             posicao_na_pilha(&tx, &dono, false)?
         } else if let Some(r) = comum::inteiro(referencia) {
             // Renumera a pilha inteira em passos de 1 e encaixa: simples e sem perder precisão.
-            let mut ordem: Vec<i64> = itens_da_pilha(&tx, &dono, None)?
+            let mut ordem: Vec<i64> = itens_da_pilha(&tx, &dono, None, None)?
                 .iter()
                 .filter_map(|i| i["id"].as_i64())
                 .filter(|&i| i != tid)
@@ -332,7 +354,7 @@ pub async fn mover(State(estado): State<Arc<Estado>>, headers: HeaderMap, corpo:
         });
         comum::registrar_atividade(&tx, tid, &por, "pilha", &antes.map(Value::from).unwrap_or(Value::Null), &pos.into())?;
         comum::registrar_evento(&tx, "tarefa", &sala, tid)?;
-        let itens = itens_da_pilha(&tx, &dono, None)?;
+        let itens = itens_da_pilha(&tx, &dono, None, None)?;
         tx.commit().map_err(erro_db)?;
         Ok(json!({ "agente": dono, "itens": itens }))
     })
@@ -351,8 +373,9 @@ pub async fn proxima(State(estado): State<Arc<Estado>>, headers: HeaderMap, corp
         let agente = Some(comum::texto(c.get("agente"))).filter(|a| !a.is_empty()).or(quem.nome.clone()).unwrap_or_default();
         agente_valido(&agente)?;
         pode_mexer(con, &quem, &agente)?;
+        let p = perfil_da_pilha(con, &quem, sala.as_deref(), false)?;
         let tx = con.transaction_with_behavior(TransactionBehavior::Immediate).map_err(erro_db)?;
-        let itens = itens_da_pilha(&tx, &agente, sala.as_deref())?;
+        let itens = itens_da_pilha(&tx, &agente, sala.as_deref(), Some(&p))?;
         if let Some(f) = itens.iter().find(|i| i["status"] == "fazendo") {
             let t = tarefa_completa(&tx, f["id"].as_i64().unwrap_or_default())?;
             return Ok((json!({ "tarefa": t, "ja_fazendo": true }), false));

@@ -28,6 +28,10 @@ export default defineConfig({
       // Só leitura dos anexos (lista da sala e info). Subir e baixar seguem no Python.
       "^/arquivos/[^/]+/info": { target: API_RS, changeOrigin: true },
       "^/arquivos(\\?.*)?$": { target: API_RS, changeOrigin: true },
+      // Espaços, canais e escopos de token (Fase 0).
+      "/espacos": { target: API_RS, changeOrigin: true },
+      "/canais": { target: API_RS, changeOrigin: true },
+      "^/agentes/[^/]+/escopos": { target: API_RS, changeOrigin: true },
       "/lk": { target: LIVEKIT, ws: true, changeOrigin: true, rewrite: (p) => p.replace(/^\/lk/, "") },
       ...Object.fromEntries(rotasApi.map((rota) => [rota, { target: API, changeOrigin: true }])),
     },
