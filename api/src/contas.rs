@@ -481,6 +481,7 @@ async fn aceitar_(estado: &Arc<Estado>, ip: IpAddr, headers: &HeaderMap, corpo: 
                 params![nome, agora, conv.admin as i64],
             )
             .map_err(erro_db)?;
+            crate::esquema::entrar_no_padrao(&tx, &nome, conv.admin, agora).map_err(erro_db)?;
             conv.admin
         };
         let r = tx.execute(

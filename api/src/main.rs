@@ -5,6 +5,9 @@
 //! `GET /arquivos/{id}/info`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e
 //! cookie valem igual nos dois. Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
 
+// Regra de acesso a canal e escopos: as rotas que a usam chegam no PR 3 da Fase 0 (docs/PLANO-FASE0.md).
+#[allow(dead_code)]
+mod acesso;
 mod arquivos;
 mod auth;
 mod chamadas;
@@ -13,6 +16,7 @@ mod contas;
 mod correio;
 mod email;
 mod erro;
+mod esquema;
 mod livekit;
 mod pilha;
 mod sessao;
@@ -167,6 +171,10 @@ async fn main() {
     }
     if let Err(e) = contas::migrar(&estado.db) {
         eprintln!("criar tabelas de conta: {e}");
+        std::process::exit(2);
+    }
+    if let Err(e) = esquema::migrar(&estado.db) {
+        eprintln!("migrar esquema (espaços e canais): {e}");
         std::process::exit(2);
     }
 
