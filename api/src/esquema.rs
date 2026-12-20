@@ -51,6 +51,16 @@ const MIGRACOES: &[Migracao] = &[
               ALTER TABLE agente ADD COLUMN espacos TEXT;",
     },
     Migracao { id: 3, nome: "credencial de quem escreveu", sql: "ALTER TABLE msg ADD COLUMN via TEXT;" },
+    Migracao {
+        id: 4,
+        nome: "agentes criados pelo Python antes da trava",
+        // Uma vez só: entre o PR 1 e o PR 2 (relay_server.py), agente criado pelo Python não entrava em espaço.
+        sql: "INSERT INTO espaco_membro (espaco, nome, papel, entrou)
+                SELECT 'equipe', a.nome, CASE WHEN a.admin=1 THEN 'admin' ELSE 'membro' END, CAST(strftime('%s','now') AS REAL)
+                  FROM agente a
+                 WHERE a.revogado IS NULL AND EXISTS (SELECT 1 FROM espaco WHERE id='equipe')
+                   AND NOT EXISTS (SELECT 1 FROM espaco_membro m WHERE m.nome = a.nome);",
+    },
 ];
 
 /// Aplica as migrações pendentes e sincroniza espaço/canais/membros com o que o Python criou desde a última vez.
@@ -272,6 +282,29 @@ pub mod testes {
         assert_eq!(joao, 0);
         let tipo: String = con.query_row("SELECT tipo FROM canal WHERE nome='front'", [], |r| r.get(0)).unwrap();
         assert_eq!(tipo, "privado");
+    }
+
+    #[test]
+    fn migracao_4_poe_orfaos_uma_vez() {
+        let mut con = banco_python();
+        // Simula o banco do PR 1: só as migrações 1–3 aplicadas, depois o Python cria um agente.
+        con.execute_batch("CREATE TABLE migracao_rust (id INTEGER PRIMARY KEY, nome TEXT NOT NULL, quando REAL NOT NULL);")
+            .unwrap();
+        for m in &MIGRACOES[..3] {
+            let tx = con.transaction().unwrap();
+            for c in m.sql.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+                tx.execute_batch(c).unwrap();
+            }
+            if m.id == 1 {
+                povoar_membros(&tx, 1.0).unwrap();
+            }
+            tx.execute("INSERT INTO migracao_rust VALUES (?, ?, 1)", params![m.id, m.nome]).unwrap();
+            tx.commit().unwrap();
+        }
+        con.execute("INSERT INTO agente (nome, tipo, criado) VALUES ('orfao', 'ia', 9)", []).unwrap();
+        aplicar(&mut con).unwrap();
+        let n: i64 = con.query_row("SELECT COUNT(*) FROM espaco_membro WHERE nome='orfao'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

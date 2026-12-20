@@ -863,16 +863,135 @@ def apagar_arquivos(con: sqlite3.Connection, condicao: str, args: list) -> None:
 
 
 def filtro_visiveis(quem: Quem, eu: str | None, todas: bool, t: str = "") -> tuple[str, list]:
-    """Admin com todas=1 vê tudo; os outros veem públicas, as suas e as endereçadas a si. `t`: alias ("m.")."""
+    """Admin com todas=1 vê tudo; os outros veem públicas, as suas e as endereçadas a si. `t`: alias ("m.").
+    Por cima disso, ninguém (nem admin) vê mensagem de canal que não pode ler; só o token mestre passa."""
+    canal, args_canal = filtro_canais(quem, f"{t}sala")
     if quem.admin and todas:
-        return "1", []
-    return f"({t}para IS NULL OR {t}para=? OR {t}de=?)", [eu, eu]
+        return canal, args_canal
+    return f"({t}para IS NULL OR {t}para=? OR {t}de=?) AND {canal}", [eu, eu, *args_canal]
 
 
 def validar_sala(sala: str | None) -> str:
     if not sala or not SALA_RE.match(sala):
         raise ErroHttp(400, "sala_invalida", "Sala deve ter 1–64 caracteres: letras, números, . - _")
+    salas = getattr(_PEDIDO, "salas", None)
+    if salas is not None:
+        salas.append(sala)  # conferida em Handler._quem, quando já se sabe quem pede (docs/PLANO-FASE0.md, seção 5)
     return sala
+
+
+# --- Canais (docs/PLANO-FASE0.md, seção 5) ----------------------------------
+# O esquema (espaco, canal, membros, agente.escopos/espacos) é criado pelo relay-api em Rust (api/src/esquema.rs);
+# a regra é a mesma de api/src/acesso.rs. Enquanto o Rust não migrou o banco, nada aqui muda o comportamento.
+
+ESPACO_PADRAO = "equipe"
+_PEDIDO = threading.local()        # salas tocadas pelo pedido em andamento (Handler._rotear zera)
+_CANAIS = {"ativo": False}
+
+# Canais que `?` (o nome, 3 vezes) NÃO pode ler. Sala que não está em `canal` não entra aqui: ainda é pública.
+_ILEGIVEIS = """SELECT c.nome FROM canal c
+      LEFT JOIN espaco_membro em ON em.espaco=c.espaco AND em.nome=?
+      LEFT JOIN canal_membro cm ON cm.canal=c.nome AND cm.nome=?
+      LEFT JOIN agente a ON a.nome=?
+     WHERE em.papel IS NULL
+        OR (c.tipo='privado' AND cm.papel IS NULL)
+        OR (c.tipo!='privado' AND em.papel='convidado' AND cm.papel IS NULL)
+        OR (a.espacos IS NOT NULL AND (NOT json_valid(a.espacos) OR NOT EXISTS (
+              SELECT 1 FROM json_each(a.espacos) j WHERE j.value IN (c.espaco, '*'))))"""
+
+
+def canais_ativos(con: sqlite3.Connection) -> bool:
+    """Se o Rust já criou as tabelas de canal e escopo. Uma vez verdadeiro, fica (o esquema só cresce)."""
+    if not _CANAIS["ativo"]:
+        try:
+            _CANAIS["ativo"] = (con.execute("SELECT COALESCE(MAX(id), 0) FROM migracao_rust").fetchone()[0] or 0) >= 2
+        except sqlite3.OperationalError:
+            return False
+    return _CANAIS["ativo"]
+
+
+def filtro_canais(quem: Quem, coluna: str) -> tuple[str, list]:
+    """Condição SQL: `coluna` (nome da sala) é de canal que `quem` pode ler. Token mestre: sem filtro."""
+    if not _CANAIS["ativo"] or quem.mestre or not quem.nome:
+        return "1", []
+    return f"({coluna} IS NULL OR {coluna} NOT IN ({_ILEGIVEIS}))", [quem.nome] * 3
+
+
+def token_restrito(con: sqlite3.Connection, quem: Quem) -> bool:
+    """Token de agente com escopos definidos: as rotas que ainda estão aqui não conhecem escopo, então recusam.
+    JSON inválido conta como restrito (falha fechada, como no Rust). Sessão de navegador nunca é restrita."""
+    if quem.mestre or quem.via_cookie or not quem.nome:
+        return False
+    linha = con.execute("SELECT escopos FROM agente WHERE nome=?", (quem.nome,)).fetchone()
+    if not linha or linha[0] is None:
+        return False
+    try:
+        return "*" not in json.loads(linha[0])
+    except (ValueError, TypeError):
+        return True
+
+
+def acesso_sala(con: sqlite3.Connection, quem: Quem, sala: str) -> str:
+    """'escrever', 'ler', 'nenhum' ou 'desconhecida' (sala que ainda não virou canal: pública)."""
+    linha = con.execute("SELECT espaco, tipo, arquivado IS NOT NULL FROM canal WHERE nome=?", (sala,)).fetchone()
+    if not linha:
+        return "desconhecida"
+    espaco, tipo, arquivado = linha
+    if not quem.mestre:
+        pe = con.execute("SELECT papel FROM espaco_membro WHERE espaco=? AND nome=?", (espaco, quem.nome)).fetchone()
+        pc = con.execute("SELECT papel FROM canal_membro WHERE canal=? AND nome=?", (sala, quem.nome)).fetchone()
+        esp = con.execute("SELECT espacos FROM agente WHERE nome=?", (quem.nome,)).fetchone()
+        liberado = True
+        if esp and esp[0] is not None:
+            try:
+                lista = json.loads(esp[0])
+                liberado = "*" in lista or espaco in lista
+            except (ValueError, TypeError):
+                liberado = False
+        if not pe or not liberado:
+            return "nenhum"
+        # Privado: só quem está no canal (admin do espaço não lê). Público/reunião: convidado só se foi posto.
+        le = pc is not None if tipo == "privado" else (pe[0] != "convidado" or pc is not None)
+        if not le:
+            return "nenhum"
+        if pc and pc[0] == "leitor":
+            return "ler"
+    return "ler" if arquivado else "escrever"
+
+
+def criar_canal_se_novo(con: sqlite3.Connection, sala: str, dono: str) -> None:
+    """Sala nova escrita por aqui vira canal público do espaço padrão na hora (o Rust só sincroniza ao subir)."""
+    con.execute("INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado) VALUES (?, ?, 'publico', ?, ?)",
+                (sala, ESPACO_PADRAO, dono, time.time()))
+
+
+def entrar_no_padrao(con: sqlite3.Connection, nome: str) -> None:
+    """Agente novo (ou reativado) que não está em espaço nenhum entra no padrão. Quem já está em algum não muda."""
+    if not canais_ativos(con):
+        return
+    con.execute(
+        """INSERT INTO espaco_membro (espaco, nome, papel, entrou)
+           SELECT ?, a.nome, CASE WHEN a.admin=1 THEN 'admin' ELSE 'membro' END, ? FROM agente a
+            WHERE a.nome=? AND NOT EXISTS (SELECT 1 FROM espaco_membro m WHERE m.nome=a.nome)""",
+        (ESPACO_PADRAO, time.time(), nome))
+
+
+# Rotas por id: de onde vem a sala do objeto (para a mesma checagem das rotas que recebem `sala`).
+_SALA_POR_ID = [
+    (re.compile(r"/mensagens/(\d+)(?:/.*)?"), "SELECT sala FROM msg WHERE id=?"),
+    (re.compile(r"/tarefas/(\d+)(?:/.*)?"), "SELECT sala FROM tarefa WHERE id=?"),
+    (re.compile(r"/etiquetas/(\d+)"), "SELECT sala FROM etiqueta WHERE id=?"),
+    (re.compile(r"/fatos/(\d+)(?:/.*)?"), "SELECT sala FROM fato WHERE id=?"),
+    (re.compile(r"/artefatos/(\d+)(?:/.*)?"), "SELECT sala FROM artefato WHERE id=?"),
+    (re.compile(r"/fluxos/pedidos/(\d+)(?:/.*)?"), "SELECT sala FROM fluxo_pedido WHERE id=?"),
+    (re.compile(r"/sprints/(\d+)"), "SELECT sala FROM sprint WHERE id=?"),
+    (re.compile(r"/reunioes/(\d+)(?:/.*)?"), "SELECT sala FROM reuniao WHERE id=?"),
+    (re.compile(r"/arquivos/([\w-]{16,64})"),
+     "SELECT m.sala FROM arquivo a JOIN msg m ON m.id=a.msg_id WHERE a.id=?"),
+]
+
+# POST que não escreve no canal (marcar leitura vale em canal arquivado e para leitor).
+_SO_LEITURA = {("POST", "/leituras")}
 
 
 # --- HTTP ------------------------------------------------------------------
@@ -946,9 +1065,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         caminho = url.path.rstrip("/") or "/"
+        _PEDIDO.salas = []
+        _PEDIDO.escrita = metodo != "GET" and (metodo, caminho) not in _SO_LEITURA
         try:
             if metodo == "GET" and self._estatico(url.path):
                 return
+            self._salas_por_id(caminho)
             rotas = {
                 ("POST", "/sessao"): self.criar_sessao,
                 ("DELETE", "/sessao"): self.apagar_sessao,
@@ -1140,8 +1262,39 @@ class Handler(BaseHTTPRequestHandler):
 
     # sessão
 
+    def _salas_por_id(self, caminho: str) -> None:
+        for regex, sql in _SALA_POR_ID:
+            m = regex.fullmatch(caminho)
+            if m:
+                with conectar() as con:
+                    if canais_ativos(con):
+                        linha = con.execute(sql, (m.group(1),)).fetchone()
+                        if linha and linha[0]:
+                            _PEDIDO.salas.append(linha[0])
+                return
+
+    def _checar_canais(self, con: sqlite3.Connection, quem: Quem) -> None:
+        """Trava da Fase 0: escopo restrito não passa; sala que o pedido toca precisa ser legível (e gravável, se
+        o pedido escreve). Sem acesso de leitura: 404, para não revelar que o canal privado existe."""
+        if not canais_ativos(con):
+            return
+        if token_restrito(con, quem):
+            raise ErroHttp(403, "escopo_insuficiente", "Token com escopo restrito só funciona nas rotas já migradas.")
+        escrita = getattr(_PEDIDO, "escrita", False)
+        for sala in dict.fromkeys(getattr(_PEDIDO, "salas", None) or []):
+            acesso = acesso_sala(con, quem, sala)
+            if acesso == "desconhecida":
+                if escrita:
+                    criar_canal_se_novo(con, sala, quem.nome or "relay")
+            elif acesso == "nenhum":
+                raise ErroHttp(404, "canal_inexistente", "Canal não encontrado.")
+            elif escrita and acesso == "ler":
+                raise ErroHttp(403, "somente_leitura",
+                               "Você só pode ler este canal (arquivado ou papel de leitor).")
+
     def _quem(self, con: sqlite3.Connection) -> Quem:
         quem = identificar(self.headers, con, self.command)
+        self._checar_canais(con, quem)
         marcar_visto(con, quem.nome)
         registrar_dispositivo(con, quem, self.headers, self.client_address[0] if self.client_address else None)
         return quem
@@ -1274,9 +1427,10 @@ class Handler(BaseHTTPRequestHandler):
     def salas(self, q: dict) -> None:
         with conectar() as con:
             quem = self._quem(con)
+            so_canais, args_canais = filtro_canais(quem, "sala")
             linhas = con.execute(
-                """SELECT sala, COUNT(*), MAX(criado), MAX(id), GROUP_CONCAT(DISTINCT CASE WHEN de != 'relay' THEN de END)
-                   FROM msg GROUP BY sala ORDER BY MAX(id) DESC"""
+                f"""SELECT sala, COUNT(*), MAX(criado), MAX(id), GROUP_CONCAT(DISTINCT CASE WHEN de != 'relay' THEN de END)
+                   FROM msg WHERE {so_canais} GROUP BY sala ORDER BY MAX(id) DESC""", args_canais
             ).fetchall()
             canais = {c: (i, t, e, p) for i, t, e, p, c in con.execute(
                 "SELECT id, titulo, estado, sala, canal FROM reuniao WHERE canal IS NOT NULL")}
@@ -1429,6 +1583,7 @@ class Handler(BaseHTTPRequestHandler):
                      criado=excluded.criado, revogado=NULL""",
                 (nome, tipo, hash_token(token), time.time()),
             )
+            entrar_no_padrao(con, nome)
         # O token só aparece aqui, uma vez.
         self._json(201, {"nome": nome, "tipo": tipo, "token": token})
 
@@ -1689,26 +1844,29 @@ class Handler(BaseHTTPRequestHandler):
             quem = self._quem(con)
             eu = quem.nome if (quem.nome and not quem.mestre) else (q.get("eu") or quem.nome)
             filtro_m, args = filtro_visiveis(quem, eu, False, "m.")
+            fc, ac = filtro_canais(quem, "sala")
+            ff, af = filtro_canais(quem, "f.sala")
             salas = [s for (s,) in con.execute(
-                "SELECT sala FROM msg WHERE sala LIKE ? ESCAPE '\\' GROUP BY sala ORDER BY MAX(id) DESC LIMIT ?",
-                (like, limite))]
+                f"SELECT sala FROM msg WHERE sala LIKE ? ESCAPE '\\' AND {fc} GROUP BY sala ORDER BY MAX(id) DESC LIMIT ?",
+                (like, *ac, limite))]
             pessoas = [{"nome": n, "apelido": a} for n, a in con.execute(
                 "SELECT n.nome, ap.apelido FROM (SELECT nome FROM agente UNION SELECT nome FROM presenca) n "
                 "LEFT JOIN apelido ap ON ap.nome=n.nome WHERE n.nome LIKE ? ESCAPE '\\' OR ap.apelido LIKE ? ESCAPE '\\' "
                 "ORDER BY n.nome LIMIT ?", (like, like, limite))]
             tarefas = [{"id": i, "sala": s, "titulo": t, "status": st} for i, s, t, st in con.execute(
-                f"SELECT id, sala, titulo, status FROM tarefa WHERE titulo LIKE ? ESCAPE '\\'{so_sala} "
-                "ORDER BY atualizado DESC LIMIT ?", [like, *args_sala, limite])]
+                f"SELECT id, sala, titulo, status FROM tarefa WHERE titulo LIKE ? ESCAPE '\\'{so_sala} AND {fc} "
+                "ORDER BY atualizado DESC LIMIT ?", [like, *args_sala, *ac, limite])]
             artefatos = [{"id": i, "sala": s, "titulo": t, "tipo": tp} for i, s, t, tp in con.execute(
-                f"SELECT id, sala, titulo, tipo FROM artefato WHERE titulo LIKE ? ESCAPE '\\'{so_sala} "
-                "ORDER BY atualizado DESC LIMIT ?", [like, *args_sala, limite])]
+                f"SELECT id, sala, titulo, tipo FROM artefato WHERE titulo LIKE ? ESCAPE '\\'{so_sala} AND {fc} "
+                "ORDER BY atualizado DESC LIMIT ?", [like, *args_sala, *ac, limite])]
             fatos, mensagens = [], []
             if termo:
                 fatos = [{"id": i, "sala": s, "sujeito": su, "predicado": p, "objeto": o} for i, s, su, p, o in con.execute(
                     "SELECT f.id, f.sala, f.sujeito, f.predicado, f.objeto FROM fato_busca JOIN fato f "
                     f"ON f.id=fato_busca.rowid WHERE fato_busca MATCH ? AND f.estado='vigente'"
-                    f"{so_sala.replace('sala', 'f.sala')} ORDER BY bm25(fato_busca) LIMIT ?",
-                    [termo, *args_sala, limite])]
+                    f"{so_sala.replace('sala', 'f.sala')} AND {ff} "
+                    "ORDER BY bm25(fato_busca) LIMIT ?",
+                    [termo, *args_sala, *af, limite])]
                 mensagens = [{"id": i, "sala": s, "de": d, "texto": t[:200], "criado_em": iso(c)}
                              for i, s, d, t, c in con.execute(
                     "SELECT m.id, m.sala, m.de, m.texto, m.criado FROM msg_busca JOIN msg m ON m.id=msg_busca.rowid "
