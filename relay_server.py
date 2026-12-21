@@ -253,6 +253,20 @@ MIGRACOES = [
        ALTER TABLE tarefa ADD COLUMN pedido_id INTEGER;
        CREATE UNIQUE INDEX IF NOT EXISTS tarefa_pedido ON tarefa(pedido_id) WHERE pedido_id IS NOT NULL;
        CREATE INDEX IF NOT EXISTS tarefa_responsavel ON tarefa(responsavel, status);""",
+    # 24: vaults de notas estilo Obsidian (docs/PLANO-VAULT.md). A nota é um artefato markdown com vault e caminho;
+    # vault_link/vault_tag/vault_alias são índices derivados da versão atual (reconstruíveis por reindexar_vault).
+    """CREATE TABLE IF NOT EXISTS vault (
+         id INTEGER PRIMARY KEY, sala TEXT NOT NULL, nome TEXT NOT NULL COLLATE NOCASE, descricao TEXT,
+         criado_por TEXT NOT NULL, criado REAL NOT NULL, msg_id INTEGER, UNIQUE (sala, nome));
+       ALTER TABLE artefato ADD COLUMN vault_id INTEGER REFERENCES vault(id);
+       ALTER TABLE artefato ADD COLUMN caminho TEXT;
+       CREATE UNIQUE INDEX IF NOT EXISTS artefato_vault_caminho ON artefato(vault_id, caminho) WHERE vault_id IS NOT NULL;
+       CREATE TABLE IF NOT EXISTS vault_link (
+         vault_id INTEGER NOT NULL, origem_id INTEGER NOT NULL, destino TEXT NOT NULL, destino_id INTEGER,
+         PRIMARY KEY (origem_id, destino));
+       CREATE INDEX IF NOT EXISTS vault_link_destino ON vault_link(vault_id, destino_id);
+       CREATE TABLE IF NOT EXISTS vault_tag (origem_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (origem_id, tag));
+       CREATE TABLE IF NOT EXISTS vault_alias (origem_id INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY (origem_id, alias));""",
 ]
 
 STATUS_TAREFA = ("a_fazer", "fazendo", "revisao", "feito")
@@ -640,6 +654,103 @@ def conteudo_artefato(c: dict) -> tuple[str, str | None]:
 
 
 
+# --- Vaults (docs/PLANO-VAULT.md) --------------------------------------------
+
+VAULT_NOTAS_MAX = 500
+VAULT_TOTAL_MAX = 20 * 1024 * 1024
+CAMINHO_MAX = 200
+_LINK_RE = re.compile(r"(?<!!)\[\[([^\[\]\n]{1,300})\]\]")
+_TAG_RE = re.compile(r"(?:^|\s)#([\w][\w/-]{0,63})", re.UNICODE)
+_CODIGO_RE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+
+
+def validar_caminho(caminho: object) -> str:
+    """Caminho relativo de nota: pastas com '/', termina em .md, sem '..', sem barra inicial nem oculto."""
+    if not isinstance(caminho, str):
+        raise ErroHttp(400, "caminho_invalido", "Mande `caminho`, ex.: specs/perfil.md.")
+    c = "/".join(p.strip() for p in caminho.strip().replace("\\", "/").split("/"))
+    if not c.lower().endswith(".md"):
+        c += ".md"
+    partes = c.split("/")
+    if (len(c) > CAMINHO_MAX or c.startswith("/") or any(not p or p in (".", "..") or p.startswith(".") for p in partes)
+            or any(ch in c for ch in '<>:"|?*\0') or len(partes[-1]) <= 3):
+        raise ErroHttp(400, "caminho_invalido", "Caminho relativo, sem '..', sem pastas ocultas, até 200 caracteres.")
+    return c
+
+
+def chave_nota(texto: str) -> str:
+    """Forma de comparação de link/caminho: minúsculas, sem .md, espaços colapsados (o Obsidian ignora caixa)."""
+    t = " ".join(texto.strip().lower().split())
+    return t[:-3] if t.endswith(".md") else t
+
+
+def frontmatter(conteudo: str) -> dict[str, list[str]]:
+    """Só `tags` e `aliases` do YAML do topo, nas formas `k: a`, `k: [a, b]` e lista com '- '."""
+    m = re.match(r"---\r?\n(.*?)\r?\n---\s*(?:\n|$)", conteudo, re.S)
+    out: dict[str, list[str]] = {"tags": [], "aliases": []}
+    if not m:
+        return out
+    atual = None
+    for linha in m.group(1).splitlines():
+        k = re.match(r"(\w+)\s*:\s*(.*)$", linha)
+        if k:
+            atual = k.group(1).lower() if k.group(1).lower() in out else None
+            v = k.group(2).strip()
+            if atual and v:
+                out[atual] += [x.strip().strip("'\"") for x in v.strip("[]").split(",")]
+        elif atual and re.match(r"\s*-\s+", linha):
+            out[atual].append(re.sub(r"\s*-\s+", "", linha, count=1).strip().strip("'\""))
+    return {k: [x for x in v if x][:50] for k, v in out.items()}
+
+
+def extrair_nota(conteudo: str) -> tuple[set[str], set[str], set[str]]:
+    """(links, tags, aliases) de uma nota. Links: alvo de [[alvo#seção|texto]] normalizado; código é ignorado."""
+    fm = frontmatter(conteudo)
+    corpo = _CODIGO_RE.sub(" ", re.sub(r"^---\r?\n.*?\r?\n---", "", conteudo, count=1, flags=re.S))
+    links = set()
+    for alvo in _LINK_RE.findall(corpo):
+        alvo = chave_nota(alvo.split("|", 1)[0].split("#", 1)[0])
+        if alvo:
+            links.add(alvo[:CAMINHO_MAX])
+    tags = {t.lower().lstrip("#") for t in fm["tags"]} | {t.lower() for t in _TAG_RE.findall(corpo)}
+    aliases = {chave_nota(a) for a in fm["aliases"]}
+    return {l for l in links}, {t for t in tags if t}, {a for a in aliases if a}
+
+
+def resolver_link(notas: list[tuple[int, str]], aliases: dict[str, list[int]], alvo: str) -> int | None:
+    """Como o Obsidian: caminho exato, senão nome do arquivo em qualquer pasta (o caminho mais curto ganha),
+    senão um alias do frontmatter."""
+    exatos = [i for i, c in notas if chave_nota(c) == alvo]
+    if exatos:
+        return exatos[0]
+    por_nome = sorted(((len(c), c, i) for i, c in notas if chave_nota(c.rsplit("/", 1)[-1]) == alvo))
+    if por_nome:
+        return por_nome[0][2]
+    return min(aliases[alvo]) if alvo in aliases else None
+
+
+def indexar_nota(con: sqlite3.Connection, vault_id: int, aid: int, conteudo: str) -> None:
+    """Regrava links, tags e aliases da nota e reavalia os destinos do vault inteiro (≤ 500 notas: é barato)."""
+    links, tags, aliases = extrair_nota(conteudo)
+    for t in ("vault_link", "vault_tag", "vault_alias"):
+        con.execute(f"DELETE FROM {t} WHERE origem_id=?", (aid,))
+    con.executemany("INSERT INTO vault_link (vault_id, origem_id, destino) VALUES (?,?,?)", [(vault_id, aid, l) for l in links])
+    con.executemany("INSERT INTO vault_tag VALUES (?,?)", [(aid, t) for t in tags])
+    con.executemany("INSERT INTO vault_alias VALUES (?,?)", [(aid, a) for a in aliases])
+    resolver_vault(con, vault_id)
+
+
+def resolver_vault(con: sqlite3.Connection, vault_id: int) -> None:
+    notas = con.execute("SELECT id, caminho FROM artefato WHERE vault_id=?", (vault_id,)).fetchall()
+    aliases: dict[str, list[int]] = {}
+    for i, a in con.execute("SELECT x.origem_id, x.alias FROM vault_alias x JOIN artefato a ON a.id=x.origem_id "
+                            "WHERE a.vault_id=?", (vault_id,)):
+        aliases.setdefault(a, []).append(i)
+    destinos = {d for (d,) in con.execute("SELECT DISTINCT destino FROM vault_link WHERE vault_id=?", (vault_id,))}
+    con.executemany("UPDATE vault_link SET destino_id=? WHERE vault_id=? AND destino=?",
+                    [(resolver_link(notas, aliases, d), vault_id, d) for d in destinos])
+
+
 def consulta_fts(termo: str) -> str:
     """Termo livre -> expressão FTS5 segura: cada palavra entre aspas, com prefixo (`reun` acha `reunião`).
     Palavras de 1 caractere ficam de fora: como prefixo, casariam quase tudo."""
@@ -983,6 +1094,7 @@ _SALA_POR_ID = [
     (re.compile(r"/etiquetas/(\d+)"), "SELECT sala FROM etiqueta WHERE id=?"),
     (re.compile(r"/fatos/(\d+)(?:/.*)?"), "SELECT sala FROM fato WHERE id=?"),
     (re.compile(r"/artefatos/(\d+)(?:/.*)?"), "SELECT sala FROM artefato WHERE id=?"),
+    (re.compile(r"/vaults/(\d+)(?:/.*)?"), "SELECT sala FROM vault WHERE id=?"),
     (re.compile(r"/fluxos/pedidos/(\d+)(?:/.*)?"), "SELECT sala FROM fluxo_pedido WHERE id=?"),
     (re.compile(r"/sprints/(\d+)"), "SELECT sala FROM sprint WHERE id=?"),
     (re.compile(r"/reunioes/(\d+)(?:/.*)?"), "SELECT sala FROM reuniao WHERE id=?"),
@@ -1110,6 +1222,8 @@ class Handler(BaseHTTPRequestHandler):
                 ("GET", "/memoria/grafo"): self.grafo,
                 ("GET", "/artefatos"): self.artefatos,
                 ("POST", "/artefatos"): self.criar_artefato,
+                ("GET", "/vaults"): self.vaults,
+                ("POST", "/vaults"): self.criar_vault,
                 ("GET", "/fluxos"): self.fluxos,
                 ("POST", "/fluxos"): self.publicar_fluxo,
                 ("GET", "/fluxos/pedidos"): self.pedidos_fluxo,
@@ -1180,6 +1294,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.atualizar_artefato(aid)
                 if metodo == "POST" and acao in ("aprovar", "arquivar"):
                     return self.decidir_artefato(aid, acao)
+            m = re.fullmatch(r"/vaults/(\d+)/(arvore|nota|mover|backlinks|quebrados|busca)", caminho)
+            if m:
+                vid, acao = int(m.group(1)), m.group(2)
+                if metodo == "GET" and acao in ("arvore", "nota", "backlinks", "quebrados", "busca"):
+                    return getattr(self, f"vault_{acao}")(vid, q)
+                if metodo == "PUT" and acao == "nota":
+                    return self.escrever_nota(vid)
+                if metodo == "POST" and acao == "mover":
+                    return self.mover_nota(vid)
             m = re.fullmatch(r"/fluxos/pedidos/(\d+)(?:/(estado))?", caminho)
             if m and metodo == "GET" and m.group(2) is None:
                 return self.ver_pedido(int(m.group(1)))
@@ -3058,7 +3181,7 @@ class Handler(BaseHTTPRequestHandler):
             cols = ", ".join(f"a.{c}" for c in COLS_ARTEFATO.split(", "))
             linhas = con.execute(
                 f"SELECT {cols}, v.autor, v.resumo FROM artefato a LEFT JOIN artefato_versao v "
-                "ON v.artefato_id=a.id AND v.versao=a.versao_atual WHERE a.sala=? ORDER BY a.atualizado DESC LIMIT 100",
+                "ON v.artefato_id=a.id AND v.versao=a.versao_atual WHERE a.sala=? AND a.vault_id IS NULL ORDER BY a.atualizado DESC LIMIT 100",
                 (sala,)).fetchall()
         a = []
         for r in linhas:  # + quem mexeu por último e o resumo da versão atual
@@ -3144,6 +3267,10 @@ class Handler(BaseHTTPRequestHandler):
                            (nova, agora, aid, base)).rowcount == 0:
                 raise ErroHttp(409, "conflito", f"O artefato já está na v{a['versao']}; leia de novo e reaplique a sua mudança.")
             con.execute("INSERT INTO artefato_versao VALUES (?,?,?,?,?,?)", (aid, nova, conteudo, resumo, autor, agora))
+            (vault_id,) = con.execute("SELECT vault_id FROM artefato WHERE id=?", (aid,)).fetchone()
+            if vault_id:  # nota editada pela rota de artefato: o índice do vault acompanha
+                indexar_nota(con, vault_id, aid, conteudo)
+                registrar_evento(con, "vault", a["sala"], vault_id)
             registrar_evento(con, "artefato", a["sala"], aid)
             a = self._artefato(con, aid)
         notificar()
@@ -3183,6 +3310,212 @@ class Handler(BaseHTTPRequestHandler):
             a = self._artefato(con, aid)
         notificar()
         self._json(200, a)
+
+
+    # vaults (docs/PLANO-VAULT.md): notas são artefatos markdown com vault e caminho
+
+    def _vault(self, con: sqlite3.Connection, vid: int) -> dict:
+        r = con.execute("SELECT id, sala, nome, descricao, criado_por, criado, msg_id FROM vault WHERE id=?", (vid,)).fetchone()
+        if not r:
+            raise ErroHttp(404, "vault_inexistente", "Vault não existe.")
+        n, q = con.execute("SELECT COUNT(*), (SELECT COUNT(*) FROM vault_link WHERE vault_id=? AND destino_id IS NULL) "
+                           "FROM artefato WHERE vault_id=?", (vid, vid)).fetchone()
+        return {"id": r[0], "sala": r[1], "nome": r[2], "descricao": r[3], "criado_por": r[4], "criado_em": iso(r[5]),
+                "msg_id": r[6], "notas": n, "links_quebrados": q}
+
+    def _nota(self, con: sqlite3.Connection, vid: int, caminho: str) -> tuple[int, int, str] | None:
+        """(id, versao_atual, caminho guardado) da nota, comparando sem caixa."""
+        return con.execute("SELECT id, versao_atual, caminho FROM artefato WHERE vault_id=? AND lower(caminho)=lower(?)",
+                           (vid, caminho)).fetchone()
+
+    def vaults(self, q: dict) -> None:
+        sala = validar_sala(q.get("sala"))
+        with conectar() as con:
+            self._quem(con)
+            ids = [i for (i,) in con.execute("SELECT id FROM vault WHERE sala=? ORDER BY nome", (sala,))]
+            self._json(200, [self._vault(con, i) for i in ids])
+
+    def criar_vault(self, _q: dict) -> None:
+        c = self._corpo()
+        sala = validar_sala(c.get("sala"))
+        nome = " ".join(str(c.get("nome") or "").split())
+        descricao = " ".join(str(c.get("descricao") or "").split())[:300] or None
+        if not 1 <= len(nome) <= 80:
+            raise ErroHttp(400, "nome_invalido", "Nome do vault: 1–80 caracteres.")
+        with conectar() as con:
+            autor = self._nome(self._quem(con), c)
+            if con.execute("SELECT 1 FROM vault WHERE sala=? AND nome=?", (sala, nome)).fetchone():
+                raise ErroHttp(409, "vault_existente", "Já existe um vault com esse nome na sala.")
+            cur = con.execute("INSERT INTO vault (sala, nome, descricao, criado_por, criado) VALUES (?,?,?,?,?)",
+                              (sala, nome, descricao, autor, time.time()))
+            vid = cur.lastrowid
+            mid = mensagem_sistema(con, sala, f"🗂 **{autor}** criou o vault [[vault:{vid}]] **{titulo_seguro(nome)}**")
+            con.execute("UPDATE vault SET msg_id=? WHERE id=?", (mid, vid))
+            registrar_evento(con, "vault", sala, vid)
+            v = self._vault(con, vid)
+        notificar()
+        self._json(201, v)
+
+    def vault_arvore(self, vid: int, _q: dict) -> None:
+        with conectar() as con:
+            self._quem(con)
+            v = self._vault(con, vid)
+            linhas = con.execute(
+                "SELECT a.id, a.caminho, a.titulo, a.versao_atual, a.estado, a.atualizado, ve.autor, length(ve.conteudo) "
+                "FROM artefato a JOIN artefato_versao ve ON ve.artefato_id=a.id AND ve.versao=a.versao_atual "
+                "WHERE a.vault_id=? ORDER BY lower(a.caminho)", (vid,)).fetchall()
+            tags: dict[int, list[str]] = {}
+            for i, t in con.execute("SELECT t.origem_id, t.tag FROM vault_tag t JOIN artefato a ON a.id=t.origem_id "
+                                    "WHERE a.vault_id=? ORDER BY t.tag", (vid,)):
+                tags.setdefault(i, []).append(t)
+        v["arvore"] = [{"id": i, "caminho": c, "titulo": t, "versao": n, "estado": e, "atualizado_em": iso(at),
+                        "autor_versao": au, "tamanho": tm, "tags": tags.get(i, [])}
+                       for i, c, t, n, e, at, au, tm in linhas]
+        self._json(200, v)
+
+    def vault_nota(self, vid: int, q: dict) -> None:
+        caminho = validar_caminho(q.get("caminho"))
+        with conectar() as con:
+            self._quem(con)
+            self._vault(con, vid)
+            n = self._nota(con, vid, caminho)
+        if not n:
+            raise ErroHttp(404, "nota_inexistente", "Não há nota nesse caminho.")
+        self.ver_artefato(n[0], q)
+
+    def escrever_nota(self, vid: int) -> None:
+        """Cria (sem `base`) ou versiona a nota do caminho. Versionar tem a mesma regra de conflito do artefato."""
+        c = self._corpo(ARTEFATO_MAX * 2 + 16 * 1024)
+        caminho = validar_caminho(c.get("caminho"))
+        conteudo, resumo = conteudo_artefato(c)
+        base = c.get("base")
+        if base is not None and (not isinstance(base, int) or isinstance(base, bool)):
+            raise ErroHttp(400, "base_invalida", "`base` é a versão (inteiro) que você leu.")
+        with conectar() as con:
+            autor = self._nome(self._quem(con), c)
+            v = self._vault(con, vid)
+            espera = ENVIOS.consumir(autor)
+            if espera:
+                raise ErroHttp(429, "limite_excedido", "Devagar: limite de envio atingido.", espera)
+            n = self._nota(con, vid, caminho)
+            (total,) = con.execute(
+                "SELECT COALESCE(SUM(length(ve.conteudo)),0) FROM artefato a JOIN artefato_versao ve "
+                "ON ve.artefato_id=a.id AND ve.versao=a.versao_atual WHERE a.vault_id=? AND a.id IS NOT ?",
+                (vid, n[0] if n else None)).fetchone()
+            if total + len(conteudo.encode()) > VAULT_TOTAL_MAX:
+                raise ErroHttp(409, "vault_cheio", "O vault passou de 20 MB; arquive ou divida as notas.")
+            agora = time.time()
+            if n is None:
+                if base is not None:
+                    raise ErroHttp(404, "nota_inexistente", "Não há nota nesse caminho para versionar; mande sem `base` para criar.")
+                if v["notas"] >= VAULT_NOTAS_MAX:
+                    raise ErroHttp(409, "vault_cheio", f"O vault chegou a {VAULT_NOTAS_MAX} notas.")
+                titulo = caminho.rsplit("/", 1)[-1][:-3][:120]
+                aid = con.execute("INSERT INTO artefato (sala, titulo, tipo, criado_por, criado, atualizado, msg_id, vault_id, "
+                                  "caminho) VALUES (?,?,'markdown',?,?,?,?,?,?)",
+                                  (v["sala"], titulo, autor, agora, agora, v["msg_id"], vid, caminho)).lastrowid
+                con.execute("INSERT INTO artefato_versao VALUES (?,1,?,?,?,?)", (aid, conteudo, resumo, autor, agora))
+                status = 201
+            else:
+                if base is None:
+                    raise ErroHttp(409, "nota_existente", f"Já existe {n[2]} (v{n[1]}); mande `base` para versionar.")
+                aid = n[0]
+                a = self._artefato(con, aid)
+                if a["estado"] == "arquivado":
+                    raise ErroHttp(409, "artefato_arquivado", "Nota arquivada não recebe versões novas.")
+                (qtd,) = con.execute("SELECT COUNT(*) FROM artefato_versao WHERE artefato_id=?", (aid,)).fetchone()
+                if qtd >= VERSOES_MAX:
+                    raise ErroHttp(409, "artefato_cheio", "Essa nota chegou ao limite de versões.")
+                if con.execute("UPDATE artefato SET versao_atual=?, atualizado=?, estado='rascunho' WHERE id=? AND versao_atual=?",
+                               (base + 1, agora, aid, base)).rowcount == 0:
+                    raise ErroHttp(409, "conflito", f"A nota já está na v{a['versao']}; leia de novo e reaplique a sua mudança.")
+                con.execute("INSERT INTO artefato_versao VALUES (?,?,?,?,?,?)", (aid, base + 1, conteudo, resumo, autor, agora))
+                status = 200
+            indexar_nota(con, vid, aid, conteudo)
+            registrar_evento(con, "vault", v["sala"], vid)
+            registrar_evento(con, "artefato", v["sala"], aid)
+            a = self._artefato(con, aid)
+        a.update({"vault_id": vid, "caminho": caminho if status == 201 else n[2]})
+        notificar()
+        self._json(status, a)
+
+    def mover_nota(self, vid: int) -> None:
+        """Renomeia/move. Os links das outras notas não são reescritos nesta fase: os que apontavam pelo nome antigo
+        ficam quebrados (aparecem em /quebrados)."""
+        c = self._corpo()
+        de, para = validar_caminho(c.get("caminho")), validar_caminho(c.get("para"))
+        base = c.get("base")
+        if not isinstance(base, int) or isinstance(base, bool):
+            raise ErroHttp(400, "base_obrigatoria", "Mande `base`: a versão que você leu.")
+        with conectar() as con:
+            self._nome(self._quem(con), c)
+            v = self._vault(con, vid)
+            n = self._nota(con, vid, de)
+            if not n:
+                raise ErroHttp(404, "nota_inexistente", "Não há nota nesse caminho.")
+            if n[1] != base:
+                raise ErroHttp(409, "conflito", f"A nota já está na v{n[1]}; leia de novo.")
+            outra = self._nota(con, vid, para)
+            if outra and outra[0] != n[0]:
+                raise ErroHttp(409, "nota_existente", f"Já existe {outra[2]}.")
+            con.execute("UPDATE artefato SET caminho=?, titulo=?, atualizado=? WHERE id=?",
+                        (para, para.rsplit("/", 1)[-1][:-3][:120], time.time(), n[0]))
+            resolver_vault(con, vid)
+            registrar_evento(con, "vault", v["sala"], vid)
+            registrar_evento(con, "artefato", v["sala"], n[0])
+            a = self._artefato(con, n[0])
+        a.update({"vault_id": vid, "caminho": para})
+        notificar()
+        self._json(200, a)
+
+    def vault_backlinks(self, vid: int, q: dict) -> None:
+        caminho = validar_caminho(q.get("caminho"))
+        with conectar() as con:
+            self._quem(con)
+            self._vault(con, vid)
+            n = self._nota(con, vid, caminho)
+            if not n:
+                raise ErroHttp(404, "nota_inexistente", "Não há nota nesse caminho.")
+            linhas = con.execute("SELECT DISTINCT a.id, a.caminho FROM vault_link l JOIN artefato a ON a.id=l.origem_id "
+                                 "WHERE l.vault_id=? AND l.destino_id=? AND a.id<>? ORDER BY lower(a.caminho)",
+                                 (vid, n[0], n[0])).fetchall()
+        self._json(200, [{"id": i, "caminho": c} for i, c in linhas])
+
+    def vault_quebrados(self, vid: int, _q: dict) -> None:
+        with conectar() as con:
+            self._quem(con)
+            self._vault(con, vid)
+            linhas = con.execute("SELECT a.id, a.caminho, l.destino FROM vault_link l JOIN artefato a ON a.id=l.origem_id "
+                                 "WHERE l.vault_id=? AND l.destino_id IS NULL ORDER BY lower(a.caminho), l.destino",
+                                 (vid,)).fetchall()
+        self._json(200, [{"origem_id": i, "origem": c, "destino": d} for i, c, d in linhas])
+
+    def vault_busca(self, vid: int, q: dict) -> None:
+        """Busca simples na versão atual (texto e/ou tag). FTS fica para a fase 4 do plano."""
+        texto = (q.get("q") or "").strip()[:200]
+        tag = (q.get("tag") or "").strip().lower().lstrip("#")[:64]
+        if not texto and not tag:
+            raise ErroHttp(400, "busca_vazia", "Mande `q` e/ou `tag`.")
+        with conectar() as con:
+            self._quem(con)
+            self._vault(con, vid)
+            sql = ("SELECT a.id, a.caminho, ve.conteudo FROM artefato a JOIN artefato_versao ve "
+                   "ON ve.artefato_id=a.id AND ve.versao=a.versao_atual WHERE a.vault_id=?")
+            args: list[object] = [vid]
+            if tag:
+                sql += " AND EXISTS (SELECT 1 FROM vault_tag t WHERE t.origem_id=a.id AND t.tag=?)"
+                args.append(tag)
+            if texto:
+                esc = texto.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                sql += " AND (ve.conteudo LIKE ? ESCAPE '\\' OR a.caminho LIKE ? ESCAPE '\\')"
+                args += [f"%{esc}%"] * 2
+            linhas = con.execute(sql + " ORDER BY a.atualizado DESC LIMIT 50", args).fetchall()
+        res = []
+        for i, c, conteudo in linhas:
+            k = conteudo.lower().find(texto.lower()) if texto else -1
+            trecho = " ".join(conteudo[max(0, k - 60):k + 100].split()) if k >= 0 else " ".join(conteudo[:120].split())
+            res.append({"id": i, "caminho": c, "trecho": trecho})
+        self._json(200, res)
 
 
     # workflows (docs/PLANO-FLUXOS.md): o relay é catálogo e correio. Nunca executa nem aprova nada.
