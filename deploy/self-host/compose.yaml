@@ -1,0 +1,75 @@
+# Relay na sua máquina ou VPS. Use ./instalar.sh, que gera o .env e sobe tudo.
+# Um só endereço para fora (Caddy, com HTTPS automático); relay e relay-api ficam na rede interna.
+name: relay
+
+services:
+  relay:
+    build: { context: ../.., dockerfile: deploy/self-host/Dockerfile.relay }
+    environment:
+      RELAY_TOKEN: ${RELAY_TOKEN:?rode ./instalar.sh}
+      RELAY_DB: /dados/relay.sqlite
+      RELAY_ARQUIVOS: /dados/arquivos
+      RELAY_RETENCAO_DIAS: ${RELAY_RETENCAO_DIAS:-0}
+      RELAY_JIRA_SITE: ${RELAY_JIRA_SITE:-}
+      RELAY_JIRA_EMAIL: ${RELAY_JIRA_EMAIL:-}
+      RELAY_JIRA_TOKEN: ${RELAY_JIRA_TOKEN:-}
+      RELAY_JIRA_PROJETOS: ${RELAY_JIRA_PROJETOS:-}
+      RELAY_JIRA_BOARD: ${RELAY_JIRA_BOARD:-}
+    volumes: [dados:/dados]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/entrar', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  relay-api:
+    build: { context: ../../api, dockerfile: ../deploy/self-host/Dockerfile.api }
+    environment:
+      RELAY_TOKEN: ${RELAY_TOKEN:?rode ./instalar.sh}
+      RELAY_DB: /dados/relay.sqlite
+      RELAY_ARQUIVOS: /dados/arquivos
+      RELAY_API_ENDERECO: 0.0.0.0:8791
+      RELAY_PY_URL: http://relay:8790
+      RELAY_URL_PUBLICA: ${RELAY_URL_PUBLICA:?rode ./instalar.sh}
+      RELAY_CANAL_PRIVADO: "1"
+      # Só o Caddy alcança esta porta: vale o IP do cliente que ele informa (limite de tentativas de login).
+      RELAY_PROXY_PRIVADO: "1"
+      # Sem SMTP_HOST, o convite não sai por e-mail: a tela mostra o link para copiar.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORTA: ${SMTP_PORTA:-}
+      SMTP_TLS: ${SMTP_TLS:-}
+      SMTP_USUARIO: ${SMTP_USUARIO:-}
+      SMTP_SENHA: ${SMTP_SENHA:-}
+      EMAIL_DE: ${EMAIL_DE:-}
+      # Chamadas: só com LiveKit. Sem estas chaves o botão some.
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_URL_PUBLICA: ${LIVEKIT_URL_PUBLICA:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+    volumes: [dados:/dados]
+    # O relay cria o banco na primeira subida.
+    depends_on: { relay: { condition: service_healthy } }
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      RELAY_ENDERECO: ${RELAY_ENDERECO:?rode ./instalar.sh}
+    ports:
+      - "${RELAY_PORTA_HTTP:-80}:80"
+      - "${RELAY_PORTA_HTTPS:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    depends_on: [relay, relay-api]
+    restart: unless-stopped
+
+volumes:
+  dados:
+  caddy:
