@@ -29,6 +29,8 @@ mkdir -p "$D/relay/app/frontend/web"
 rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$SRC/relay_jira.py" "$D/relay/app/"
 # avatares/ pode ter arquivos postos à mão na VM (fora do repo): o --delete não os apaga (P = protect), mas o build ainda os atualiza.
 rsync -rlt --delete --filter "P avatares/" "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
+# Servido em /relay_mcp.py: é o que o comando de "Meus agentes" baixa.
+cp "$SRC/relay_mcp.py" "$D/relay/app/frontend/web/dist/"
 if [[ -f $SRC/transcricao/escriba.py ]]; then
   rsync -rlt --delete --exclude __pycache__ --exclude README.md "$SRC/transcricao/" "$D/transcricao/app/"
   [[ -f $D/transcricao/modelos/ggml/ggml-small-q5_1.bin ]] && servicos+=(escriba) \

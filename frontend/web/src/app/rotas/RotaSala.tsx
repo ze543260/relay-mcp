@@ -313,10 +313,10 @@ export function RotaSala() {
           <Suspense fallback={<div className="flex-1" />}><Quadro sala={doCanal?.sala ?? sala} eu={nome} admin={admin} abrir={tarefaPedida} /></Suspense>
         ) : (
           <>
-            <Conversa key={sala} sala={sala} eu={nome} carregando={conversa.estado.tipo === "carregando"}
+            <Conversa key={sala} sala={sala} titulo={canal?.titulo} eu={nome} carregando={conversa.estado.tipo === "carregando"}
               ultimaLida={ultimaLida.id} aoLer={aoLer} admin={admin} aoResponder={setRespondendo} leituras={leituras} apelidos={apelidos} {...conversa}
               irPara={irPara} aoChegarEm={() => setIrPara(null)} aoIrPara={setIrPara} />
-            <Composer key={`c-${sala}`} sala={sala} rotuloSala={doCanal ? `🗓 ${doCanal.titulo}` : undefined} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
+            <Composer key={`c-${sala}`} sala={sala} titulo={canal?.titulo} rotuloSala={doCanal ? `🗓 ${doCanal.titulo}` : undefined} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
               aoEnviar={(texto, replyTo, anexos) => conversa.enviar(texto, nome, replyTo, anexos)}
               aoDigitar={(d) => (d ? digitar.avisar() : digitar.parar())} />
           </>

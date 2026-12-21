@@ -15,6 +15,8 @@ import type { Pendente } from "./useConversa";
 
 interface Props {
   sala: string;
+  /** Nome do canal sem o espaço na frente. */
+  titulo?: string;
   eu: string;
   mensagens: TMensagem[];
   pendentes: Pendente[];
@@ -254,7 +256,7 @@ export function Conversa(props: Props) {
         ) : itens.length === 0 ? (
           <div className="mx-auto mt-[20vh] max-w-80 text-center text-muted-foreground">
             <h2 className="mb-1.5 text-[15px] font-semibold text-foreground">{t.vazioTitulo}</h2>
-            {t.vazioTexto(sala)}
+            {t.vazioTexto(props.titulo ?? sala)}
           </div>
         ) : (
           <div data-lista className="relative w-full" style={{ height: virtual.getTotalSize() }}>
