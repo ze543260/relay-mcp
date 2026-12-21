@@ -1,0 +1,37 @@
+# RELAY_ENDERECO: um domínio (o Caddy tira o certificado sozinho) ou ":80" para testar em http://localhost.
+{$RELAY_ENDERECO} {
+	encode {
+		zstd
+		gzip
+		# text/event-stream fica de fora: comprimir segura os eventos em tempo real.
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/json*
+			header Content-Type image/svg*
+		}
+	}
+
+	# O que já migrou para o Rust; o resto é do Python. Manter igual a tests/api_rs.py e vite.config.ts.
+	@rust {
+		path /chamadas /chamadas/* /sessao /conta /conta/* /pilha /pilha/* /arquivos/*/info
+		path /espacos /espacos/* /canais /canais/* /agentes/*/escopos
+		path /salas /mensagens /mensagens/* /digitando /leituras
+	}
+	@rust_arquivos {
+		method GET
+		path /arquivos
+	}
+	# Só entre os serviços, nunca de fora.
+	@interno path /interno/*
+	respond @interno 404
+
+	reverse_proxy @rust relay-api:8791 {
+		flush_interval -1
+	}
+	reverse_proxy @rust_arquivos relay-api:8791
+	reverse_proxy relay:8790 {
+		flush_interval -1
+	}
+}

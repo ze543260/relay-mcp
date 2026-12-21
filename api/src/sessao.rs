@@ -104,7 +104,12 @@ impl Limitador {
 /// escreve; de qualquer outra origem, o endereço da conexão (o cabeçalho do cliente não é confiável).
 pub fn ip_cliente(par: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
     let direto = par.map(|p| p.ip()).unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    if !direto.is_loopback() {
+    // No Docker o proxy chega por um IP da rede interna, não por 127.0.0.1. Sem isto, todos os clientes contariam como
+    // um só, e quem errasse a senha de propósito trancaria o login de todo mundo.
+    static PROXY_NA_REDE_PRIVADA: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("RELAY_PROXY_PRIVADO").is_ok_and(|v| v == "1"));
+    let privado = matches!(direto, IpAddr::V4(v4) if v4.is_private());
+    if !(direto.is_loopback() || (*PROXY_NA_REDE_PRIVADA && privado)) {
         return direto;
     }
     headers
