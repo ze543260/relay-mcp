@@ -24,6 +24,11 @@ export interface Mensagem {
 
 export interface Sala {
   sala: string;
+  /** Do canal (servidor novo): nome sem o espaço na frente, espaço e tipo. */
+  titulo?: string;
+  espaco?: string;
+  tipo?: "publico" | "privado" | "reuniao";
+  arquivada?: boolean;
   total: number;
   ultima?: number;
   ultimo_id?: number;
