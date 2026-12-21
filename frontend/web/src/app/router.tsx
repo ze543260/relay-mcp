@@ -15,6 +15,8 @@ const RotaRedefinir = preguicoso(() => import("./rotas/RotaConta").then((m) => (
 const RotaDs = preguicoso(() => import("./rotas/RotaDs").then((m) => ({ default: m.RotaDs })));
 const RotaConfig = preguicoso(() => import("./rotas/RotaConfig").then((m) => ({ default: m.RotaConfig })));
 
+const RotaEspacos = preguicoso(() => import("./rotas/RotaEspacos").then((m) => ({ default: m.RotaEspacos })));
+
 const Toaster = lazy(() => import("@/components/ui/sonner"));
 
 function Raiz() {
@@ -59,10 +61,12 @@ export const rotaSala = createRoute({
 const rotaConvite = createRoute({ getParentRoute: () => raiz, path: "/convite", component: RotaConvite });
 const rotaRedefinir = createRoute({ getParentRoute: () => raiz, path: "/redefinir", component: RotaRedefinir });
 const rotaConfig = createRoute({ getParentRoute: () => raiz, path: "/config", component: RotaConfig });
+// Fora de /espacos, que é da API.
+const rotaEspacos = createRoute({ getParentRoute: () => raiz, path: "/gerir", component: RotaEspacos });
 const rotaDs = createRoute({ getParentRoute: () => raiz, path: "/ds", component: RotaDs });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([inicio, rotaEntrar, rotaConvite, rotaRedefinir, rotaSala, rotaConfig, rotaDs]),
+  routeTree: raiz.addChildren([inicio, rotaEntrar, rotaConvite, rotaRedefinir, rotaSala, rotaConfig, rotaEspacos, rotaDs]),
   defaultPreload: "intent",
 });
 

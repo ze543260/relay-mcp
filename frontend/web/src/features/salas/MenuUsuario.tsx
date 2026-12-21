@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { BellIcon, BellOffIcon, KeyRoundIcon, LogOutIcon, MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, KeyRoundIcon, LayersIcon, LogOutIcon, MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel,
@@ -48,6 +48,9 @@ export default function MenuUsuario({ nome, admin, tema, aoTema, notificacoes, a
             {notificacoes.negadas ? textos.avisos.bloqueadas : notificacoes.ativas ? textos.avisos.desativar : textos.avisos.ativar}
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem render={<Link to="/gerir" />}>
+          <LayersIcon /> {textos.espacos.abrir}
+        </DropdownMenuItem>
         {admin && (
           <DropdownMenuItem render={<Link to="/config" />}>
             <KeyRoundIcon /> {textos.config.abrir}

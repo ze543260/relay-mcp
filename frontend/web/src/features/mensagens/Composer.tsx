@@ -20,6 +20,8 @@ export interface Candidato {
 
 interface Props {
   sala: string;
+  /** Nome do canal sem o espaço na frente (`geral`, não `acme.geral`). */
+  titulo?: string;
   /** Nome amigável no placeholder (ex.: canal de reunião). */
   rotuloSala?: string;
   nome: string;
@@ -55,7 +57,7 @@ function mencaoNoCursor(texto: string, cursor: number): { inicio: number; termo:
 }
 
 /** Envio é otimista (useConversa): limpa na hora e a mensagem aparece como "enviando…". */
-export function Composer({ sala, rotuloSala, nome, respondendo, candidatos, aoCancelarResposta, aoEnviar, aoDigitar }: Props) {
+export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidatos, aoCancelarResposta, aoEnviar, aoDigitar }: Props) {
   // Rascunho por sala, só neste navegador (decisão em #web-ux: cada app guarda o seu).
   const chaveRascunho = `relay-rascunho:${sala}`;
   const [texto, setTexto] = useState(() => ler(chaveRascunho) ?? "");
@@ -266,7 +268,7 @@ export function Composer({ sala, rotuloSala, nome, respondendo, candidatos, aoCa
           <PaperclipIcon className="size-5" />
         </Button>
         <label htmlFor="entrada" className="sr-only">{t.rotulo}</label>
-        <Textarea id="entrada" ref={ref} rows={1} value={texto} placeholder={rotuloSala ? t.placeholderReuniao(nome, rotuloSala) : t.placeholder(nome, sala)}
+        <Textarea id="entrada" ref={ref} rows={1} value={texto} placeholder={rotuloSala ? t.placeholderReuniao(nome, rotuloSala) : t.placeholder(nome, titulo ?? sala)}
           role="combobox" aria-expanded={aberta} aria-controls={aberta ? idLista : undefined} aria-autocomplete="list"
           aria-activedescendant={aberta ? `${idLista}-${ativo}` : undefined}
           onChange={(e) => atualizar(e.target.value, e.target.selectionStart)}

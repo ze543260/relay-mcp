@@ -1,8 +1,9 @@
 import { lazy, Suspense, useState } from "react";
-import { CalendarClockIcon, ChevronsUpDownIcon, HashIcon, SearchIcon } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { CalendarClockIcon, ChevronsUpDownIcon, HashIcon, LockIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
-  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu,
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel, SidebarHeader, SidebarMenu,
   SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton,
   SidebarMenuSubItem, SidebarRail, useSidebar,
 } from "@/components/ui/sidebar";
@@ -11,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { corDe, siglaDe } from "@/shared/lib/formato";
 import type { Tema } from "@/shared/lib/tema";
 import { textos } from "@/shared/lib/textos";
-import { useSalas } from "./useSalas";
+import { useSalasPorEspaco } from "./useSalas";
 import { MeuStatus } from "@/features/presenca/MeuStatus";
 import { FotoPerfil } from "@/features/perfil/FotoPerfil";
 
@@ -43,12 +44,9 @@ function textoEstado(e: EstadoConexao): string {
 }
 
 export function BarraLateral({ sala, nome, admin, vistas, estado, tema, aoEscolher, aoBuscar, aoTema, notificacoes, aoSair }: Props) {
-  const { data, isPending } = useSalas();
   const { isMobile, setOpenMobile } = useSidebar();
-  const lista = data ?? [];
-  const todas = lista.some((s) => s.sala === sala) ? lista : [{ sala, total: 0, agentes: [] }, ...lista];
+  const { todas, grupos, isPending } = useSalasPorEspaco(sala);
   // Canais de reunião aparecem aninhados na sala de origem (ativas sempre; encerradas, as 3 últimas).
-  const salas = todas.filter((s) => !s.pai);
   const canaisDe = (pai: string) => {
     const filhos = todas.filter((s) => s.pai === pai).sort((a, b) => (b.reuniao?.id ?? 0) - (a.reuniao?.id ?? 0));
     const ativos = filhos.filter((c) => c.reuniao?.estado !== "encerrada");
@@ -111,13 +109,15 @@ export function BarraLateral({ sala, nome, admin, vistas, estado, tema, aoEscolh
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroup>
-        <SidebarGroup>
-          <SidebarGroupLabel>{textos.salas.titulo}</SidebarGroupLabel>
-          <SidebarMenu aria-label={textos.salas.lista}>
+        {grupos.map((g) => (
+        <SidebarGroup key={g.id}>
+          <SidebarGroupLabel>{g.nome ?? textos.salas.titulo}</SidebarGroupLabel>
+          <SidebarGroupAction render={<Link to="/gerir" />} aria-label={textos.espacos.abrir} title={textos.espacos.abrir}><PlusIcon /></SidebarGroupAction>
+          <SidebarMenu aria-label={g.nome ?? textos.salas.lista}>
             {isPending && Array.from({ length: 3 }, (_, i) => (
               <SidebarMenuItem key={i}><SidebarMenuSkeleton showIcon /></SidebarMenuItem>
             ))}
-            {!isPending && salas.map((s) => {
+            {!isPending && g.salas.map((s) => {
               const ativa = s.sala === sala;
               // Servidor novo conta por pessoa (nao_lidas/mencoes); o antigo só manda ultimo_id.
               const contado = s.nao_lidas !== undefined;
@@ -125,11 +125,11 @@ export function BarraLateral({ sala, nome, admin, vistas, estado, tema, aoEscolh
               const mencoes = ativa ? 0 : s.mencoes ?? 0;
               return (
                 <SidebarMenuItem key={s.sala}>
-                  <SidebarMenuButton size="lg" isActive={ativa} tooltip={`#${s.sala}`} onClick={() => escolher(s.sala)}
+                  <SidebarMenuButton size="lg" isActive={ativa} tooltip={`#${s.titulo ?? s.sala}`} onClick={() => escolher(s.sala)}
                     aria-current={ativa ? "page" : undefined}>
-                    <HashIcon />
+                    {s.tipo === "privado" ? <LockIcon aria-label={textos.espacos.privado} /> : <HashIcon />}
                     <span className="grid min-w-0 flex-1 leading-tight group-data-[collapsible=icon]:hidden">
-                      <span className="truncate font-medium">{s.sala}</span>
+                      <span className="truncate font-medium">{s.titulo ?? s.sala}</span>
                       <span className="truncate text-xs text-muted-foreground">{s.agentes.filter(Boolean).join(", ") || textos.salas.vazia}</span>
                     </span>
                   </SidebarMenuButton>
@@ -164,6 +164,7 @@ export function BarraLateral({ sala, nome, admin, vistas, estado, tema, aoEscolh
             })}
           </SidebarMenu>
         </SidebarGroup>
+        ))}
       </SidebarContent>
 
       <SidebarFooter>

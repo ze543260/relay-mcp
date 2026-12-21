@@ -36,6 +36,7 @@ import { textos } from "@/shared/lib/textos";
 import { gravar, lerJson } from "@/shared/lib/armazenamento";
 import { rotaSala } from "../router";
 import { AbrirArtefatoContexto } from "@/features/artefatos/api";
+import { ESPACO_PADRAO, useCanais, useEspacos } from "@/features/espacos/api";
 import { useMeuStatus, useOcioso } from "@/features/presenca/status";
 import { AbrirPerfilContexto } from "@/features/perfil/api";
 import { BotaoChamada, FaixaChamada } from "@/features/chamadas/Chamada";
@@ -49,6 +50,16 @@ export function RotaSala() {
   const [vistas, setVistas] = useState<Record<string, number>>(() => lerJson("relay-vistas", {}));
 
   useEffect(() => { gravar("relay-sala", sala); }, [sala]);
+  // Quem não é do espaço padrão não tem #geral: em vez de uma sala vazia com erro, abre o primeiro canal que lê.
+  const { data: espacos } = useEspacos(logado);
+  const { data: canais } = useCanais(logado);
+  const semAcesso = !!espacos?.length && !!canais && !espacos.some((e) => e.id === ESPACO_PADRAO)
+    && !espacos.some((e) => sala.startsWith(`${e.id}.`));
+  const primeiro = semAcesso ? canais.find((c) => c.legivel && c.tipo !== "reuniao" && !c.arquivado_em)?.nome : undefined;
+  useEffect(() => {
+    if (primeiro) void navegar({ to: "/s/$sala", params: { sala: primeiro }, replace: true });
+  }, [primeiro, navegar]);
+  const canal = canais?.find((c) => c.nome === sala);
 
   const avisos = useAvisos(nome, sala);
   // Status: ausente sozinho depois de 10 min parado; "Não perturbe" silencia os avisos do navegador.
@@ -219,7 +230,7 @@ export function RotaSala() {
               <h1 className="min-w-0 truncate text-base font-semibold">🗓 #{doCanal.id} {doCanal.titulo}</h1>
             </div>
           ) : (
-            <h1 className="min-w-0 flex-1 truncate text-base font-semibold md:flex-none">#{sala}</h1>
+            <h1 className="min-w-0 flex-1 truncate text-base font-semibold md:flex-none" title={canal?.topico ?? undefined}>#{canal?.titulo ?? sala}</h1>
           )}
           <div role="tablist" aria-label={te.abas} ref={abasRef} className="relative hidden rounded-lg bg-superficie p-0.5 md:flex">
             {/* Indicador desliza até a aba escolhida. */}
@@ -302,10 +313,10 @@ export function RotaSala() {
           <Suspense fallback={<div className="flex-1" />}><Quadro sala={doCanal?.sala ?? sala} eu={nome} admin={admin} abrir={tarefaPedida} /></Suspense>
         ) : (
           <>
-            <Conversa key={sala} sala={sala} eu={nome} carregando={conversa.estado.tipo === "carregando"}
+            <Conversa key={sala} sala={sala} titulo={canal?.titulo} eu={nome} carregando={conversa.estado.tipo === "carregando"}
               ultimaLida={ultimaLida.id} aoLer={aoLer} admin={admin} aoResponder={setRespondendo} leituras={leituras} apelidos={apelidos} {...conversa}
               irPara={irPara} aoChegarEm={() => setIrPara(null)} aoIrPara={setIrPara} />
-            <Composer key={`c-${sala}`} sala={sala} rotuloSala={doCanal ? `🗓 ${doCanal.titulo}` : undefined} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
+            <Composer key={`c-${sala}`} sala={sala} titulo={canal?.titulo} rotuloSala={doCanal ? `🗓 ${doCanal.titulo}` : undefined} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
               aoEnviar={(texto, replyTo, anexos) => conversa.enviar(texto, nome, replyTo, anexos)}
               aoDigitar={(d) => (d ? digitar.avisar() : digitar.parar())} />
           </>
