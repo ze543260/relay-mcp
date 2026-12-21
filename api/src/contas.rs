@@ -1,6 +1,8 @@
 //! Contas de pessoa com usuário e senha, criadas só por convite.
 //!
-//! - `POST   /conta/convites` (admin) `{email, nome?, admin?}` → manda o link do convite por e-mail (vale 7 dias).
+//! - `POST   /conta/convites` `{email, nome?, admin?, espaco?, papel?}` → manda o link do convite por e-mail (vale 7 dias).
+//!   Admin do servidor convida para qualquer espaço; admin de um espaço, só para o dele e sem `nome` nem `admin`.
+//!   Quem já tem conta entra no espaço na hora (`ja_tinha_conta`). Sem SMTP, a resposta traz o `link` para copiar.
 //!   Com `nome`, o convite dá senha a um agente que já existe (ex.: quem hoje entra com token).
 //! - `GET    /conta/convites` (admin) → convites pendentes. `DELETE /conta/convites/{id}` cancela.
 //! - `GET    /conta/contas` (admin) → `{nome, email}` de quem tem senha (revogar é o `DELETE /agentes/{nome}` de sempre).
@@ -23,13 +25,14 @@ use std::time::Instant;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
+use crate::acesso::Perfil;
 use crate::auth::{self, hash_token, nome_valido, Quem};
 use crate::erro::{ErroHttp, Resultado};
 use crate::sessao::{agora_unix, barrar, gravar_sessao, ip_cliente, novo_id, resposta_login, sem_cache};
@@ -56,7 +59,40 @@ pub fn migrar(db: &std::path::Path) -> Result<(), rusqlite::Error> {
            usado REAL);
          CREATE TABLE IF NOT EXISTS redefinicao (
            token_hash TEXT PRIMARY KEY, nome TEXT NOT NULL, criado REAL NOT NULL, expira REAL NOT NULL, usado REAL);",
+    )?;
+    // Convite para um espaço (nulo = o padrão).
+    for coluna in ["espaco TEXT", "papel TEXT"] {
+        match con.execute_batch(&format!("ALTER TABLE convite ADD COLUMN {coluna}")) {
+            Err(e) if !e.to_string().contains("duplicate column") => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Link de convite de admin do servidor, para `relay-api convite-admin` (primeira instalação).
+pub fn convite_de_admin(estado: &Estado, email: &str) -> Result<String, String> {
+    let email = normalizar_email(email).ok_or("E-mail inválido.")?;
+    let token = novo_id().map_err(|_| "Não deu para gerar o link.")?;
+    let con = auth::abrir(&estado.db).map_err(|e| e.to_string())?;
+    let tem_conta: bool = con
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM conta c JOIN agente a ON a.nome=c.nome WHERE c.email=? AND a.revogado IS NULL)",
+            [&email],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if tem_conta {
+        return Err("Esse e-mail já tem conta.".into());
+    }
+    con.execute("DELETE FROM convite WHERE email=? AND usado IS NULL", [&email]).map_err(|e| e.to_string())?;
+    let agora = agora_unix();
+    con.execute(
+        "INSERT INTO convite (token_hash, email, admin, por, criado, expira) VALUES (?,?,1,'instalacao',?,?)",
+        params![hash_token(&token), email, agora, agora + CONVITE_DIAS * 86400.0],
     )
+    .map_err(|e| e.to_string())?;
+    Ok(format!("{}/convite#{token}", estado.url_publica))
 }
 
 // ---------- regras puras ----------
@@ -166,6 +202,30 @@ async fn admin(estado: &Arc<Estado>, headers: &HeaderMap, metodo: Method) -> Res
     Ok(q)
 }
 
+/// Convites pendentes por espaço: o admin de um espaço não usa o servidor para mandar e-mail em massa.
+const CONVITES_MAX: i64 = 50;
+
+/// Quem pode mexer em convites: admin do servidor (`None`: todos os espaços) ou, com `espaco`, o admin humano dele.
+fn exigir_convidador(con: &Connection, quem: &Quem, espaco: Option<&str>) -> Resultado<()> {
+    if let Some(e) = espaco {
+        let p = Perfil::carregar(con, quem)?;
+        if quem.admin && !quem.mestre {
+            // Admin do servidor convida para qualquer espaço que existe, mesmo sem ser membro.
+            let existe: bool = con.query_row("SELECT EXISTS (SELECT 1 FROM espaco WHERE id=?)", [e], |r| r.get(0)).map_err(erro_db)?;
+            if existe {
+                return Ok(());
+            }
+        }
+        crate::canais::exigir_admin_espaco(con, &p, e)?;
+        if quem.mestre || crate::comum::humano_confirmado(con, quem)? {
+            return Ok(());
+        }
+    } else if quem.admin {
+        return Ok(());
+    }
+    Err(ErroHttp::novo(StatusCode::FORBIDDEN, "proibido", "Só admin convida."))
+}
+
 fn ip_de(par: Option<Extension<ConnectInfo<SocketAddr>>>, headers: &HeaderMap) -> IpAddr {
     ip_cliente(par.map(|Extension(ConnectInfo(p))| p), headers)
 }
@@ -220,8 +280,13 @@ pub async fn convidar(State(estado): State<Arc<Estado>>, headers: HeaderMap, cor
 }
 
 async fn convidar_(estado: &Arc<Estado>, headers: &HeaderMap, corpo: &[u8]) -> Resultado<Response> {
-    let quem = admin(estado, headers, Method::POST).await?;
+    let quem = quem(estado, headers, Method::POST).await?;
     let c = corpo_json(corpo)?;
+    let espaco = Some(texto(&c, "espaco")).filter(|e| !e.is_empty());
+    let papel = Some(texto(&c, "papel")).filter(|p| !p.is_empty()).unwrap_or_else(|| "membro".into());
+    if !["admin", "membro", "convidado"].contains(&papel.as_str()) {
+        return Err(ErroHttp::novo(StatusCode::BAD_REQUEST, "papel_invalido", "Papel no espaço: admin, membro ou convidado."));
+    }
     let email = normalizar_email(&texto(&c, "email"))
         .ok_or_else(|| ErroHttp::novo(StatusCode::BAD_REQUEST, "email_invalido", "E-mail inválido."))?;
     let nome = texto(&c, "nome").trim().to_owned();
@@ -230,18 +295,53 @@ async fn convidar_(estado: &Arc<Estado>, headers: &HeaderMap, corpo: &[u8]) -> R
         return Err(ErroHttp::novo(StatusCode::BAD_REQUEST, "nome_invalido", "Nome inválido."));
     }
     let virar_admin = c.get("admin").and_then(Value::as_bool).unwrap_or(false);
+    if (virar_admin || nome.is_some()) && !quem.admin {
+        return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "proibido", "Só o admin do servidor dá esse acesso."));
+    }
     let por = quem.nome.clone().unwrap_or_else(|| "admin".into());
     let token = novo_id()?;
     let (e, th, em, nm, por2) = (estado.clone(), hash_token(&token), email.clone(), nome.clone(), por.clone());
-    let id = bloqueante(move || -> Resultado<i64> {
+    let (esp, pap) = (espaco.clone(), papel.clone());
+    let id = bloqueante(move || -> Resultado<Option<i64>> {
         let con = abrir(&e)?;
+        exigir_convidador(&con, &quem, esp.as_deref())?;
         let tx = con.unchecked_transaction().map_err(erro_db)?;
         // Conta de quem foi revogado não prende o e-mail: dá para convidar de novo.
         tx.execute("DELETE FROM conta WHERE email=? AND nome IN (SELECT nome FROM agente WHERE revogado IS NOT NULL)", [&em])
             .map_err(erro_db)?;
         let em_uso: bool = tx.query_row("SELECT 1 FROM conta WHERE email=?", [&em], |_| Ok(())).optional().map_err(erro_db)?.is_some();
         if em_uso {
+            // Conta que já existe só precisa entrar no espaço.
+            if let Some(esp) = esp.as_deref().filter(|_| nm.is_none() && !virar_admin) {
+                let entrou = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO espaco_membro (espaco, nome, papel, entrou) SELECT ?, nome, ?, ? FROM conta WHERE email=?",
+                        params![esp, pap, agora_unix(), em],
+                    )
+                    .map_err(erro_db)?;
+                if entrou == 0 {
+                    return Err(ErroHttp::novo(StatusCode::CONFLICT, "ja_membro", "Essa pessoa já está no espaço."));
+                }
+                tx.commit().map_err(erro_db)?;
+                return Ok(None);
+            }
             return Err(ErroHttp::novo(StatusCode::CONFLICT, "email_em_uso", "Esse e-mail já tem conta."));
+        }
+        if !quem.admin {
+            let pendentes: i64 = tx
+                .query_row("SELECT COUNT(*) FROM convite WHERE espaco=? AND usado IS NULL AND expira>?", params![esp, agora_unix()], |r| r.get(0))
+                .map_err(erro_db)?;
+            // Um convite de outro espaço para o mesmo e-mail não pode ser derrubado por quem não o fez.
+            let alheio: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM convite WHERE email=? AND usado IS NULL AND expira>? AND espaco IS NOT ?)",
+                    params![em, agora_unix(), esp],
+                    |r| r.get(0),
+                )
+                .map_err(erro_db)?;
+            if pendentes >= CONVITES_MAX || alheio {
+                return Err(ErroHttp::novo(StatusCode::CONFLICT, "convite_recusado", "Não deu para convidar este e-mail agora. Fale com o admin do servidor."));
+            }
         }
         if let Some(n) = &nm {
             let ativo: bool = tx
@@ -261,15 +361,18 @@ async fn convidar_(estado: &Arc<Estado>, headers: &HeaderMap, corpo: &[u8]) -> R
         tx.execute("DELETE FROM convite WHERE email=? AND usado IS NULL", [&em]).map_err(erro_db)?;
         let agora = agora_unix();
         tx.execute(
-            "INSERT INTO convite (token_hash, email, nome, admin, por, criado, expira) VALUES (?,?,?,?,?,?,?)",
-            params![th, em, nm, virar_admin as i64, por2, agora, agora + CONVITE_DIAS * 86400.0],
+            "INSERT INTO convite (token_hash, email, nome, admin, por, criado, expira, espaco, papel) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![th, em, nm, virar_admin as i64, por2, agora, agora + CONVITE_DIAS * 86400.0, esp, pap],
         )
         .map_err(erro_db)?;
         let id = tx.last_insert_rowid();
         tx.commit().map_err(erro_db)?;
-        Ok(id)
+        Ok(Some(id))
     })
     .await?;
+    let Some(id) = id else {
+        return Ok((StatusCode::OK, Json(json!({ "email": email, "espaco": espaco, "ja_tinha_conta": true }))).into_response());
+    };
 
     let link = format!("{}/convite#{token}", estado.url_publica);
     let (titulo, paragrafos, botao) = match &nome {
@@ -294,7 +397,7 @@ async fn convidar_(estado: &Arc<Estado>, headers: &HeaderMap, corpo: &[u8]) -> R
         titulo,
         paragrafos,
         botao: botao.into(),
-        link,
+        link: link.clone(),
         aviso: format!("O link vale por {CONVITE_DIAS} dias e funciona uma vez só."),
         rodape: "Você recebeu este e-mail porque alguém da equipe convidou este endereço para o Relay. Se não esperava, \
                  pode ignorar: nada acontece sem você abrir o link."
@@ -311,27 +414,40 @@ async fn convidar_(estado: &Arc<Estado>, headers: &HeaderMap, corpo: &[u8]) -> R
         return Err(ErroHttp::novo(StatusCode::BAD_GATEWAY, "email_falhou", "Não deu para enviar o e-mail. Tente de novo."));
     }
     tracing::info!("convite {id} para {email} por {por}");
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "email": email, "nome": nome, "admin": virar_admin }))).into_response())
+    Ok((StatusCode::CREATED, Json(json!({
+        "id": id, "email": email, "nome": nome, "admin": virar_admin, "espaco": espaco, "papel": papel,
+        "link": estado.correio.desligado().then_some(link),
+    }))).into_response())
 }
 
-pub async fn listar_convites(State(estado): State<Arc<Estado>>, headers: HeaderMap) -> Response {
-    embrulhar(listar_convites_(&estado, &headers).await)
+#[derive(serde::Deserialize)]
+pub struct FiltroConvites {
+    espaco: Option<String>,
 }
 
-async fn listar_convites_(estado: &Arc<Estado>, headers: &HeaderMap) -> Resultado<Response> {
-    admin(estado, headers, Method::GET).await?;
+pub async fn listar_convites(State(estado): State<Arc<Estado>>, headers: HeaderMap, Query(f): Query<FiltroConvites>) -> Response {
+    embrulhar(listar_convites_(&estado, &headers, f.espaco.filter(|e| !e.is_empty())).await)
+}
+
+async fn listar_convites_(estado: &Arc<Estado>, headers: &HeaderMap, espaco: Option<String>) -> Resultado<Response> {
+    let quem = quem(estado, headers, Method::GET).await?;
     let e = estado.clone();
     let lista = bloqueante(move || -> Resultado<Vec<Value>> {
         let con = abrir(&e)?;
+        exigir_convidador(&con, &quem, espaco.as_deref())?;
         let mut st = con
-            .prepare("SELECT id, email, nome, admin, por, criado, expira FROM convite WHERE usado IS NULL AND expira>? ORDER BY criado DESC")
+            .prepare(
+                "SELECT id, email, nome, admin, por, criado, expira, espaco, papel FROM convite
+                  WHERE usado IS NULL AND expira>?1 AND (?2 IS NULL OR COALESCE(espaco, 'equipe')=?2) ORDER BY criado DESC",
+            )
             .map_err(erro_db)?;
         let linhas = st
-            .query_map([agora_unix()], |r| {
+            .query_map(params![agora_unix(), espaco], |r| {
                 Ok(json!({
                     "id": r.get::<_, i64>(0)?, "email": r.get::<_, String>(1)?, "nome": r.get::<_, Option<String>>(2)?,
                     "admin": r.get::<_, i64>(3)? != 0, "por": r.get::<_, String>(4)?,
                     "criado": r.get::<_, f64>(5)?, "expira": r.get::<_, f64>(6)?,
+                    "espaco": r.get::<_, Option<String>>(7)?, "papel": r.get::<_, Option<String>>(8)?,
                 }))
             })
             .map_err(erro_db)?;
@@ -366,9 +482,19 @@ pub async fn cancelar_convite(State(estado): State<Arc<Estado>>, headers: Header
 }
 
 async fn cancelar_convite_(estado: &Arc<Estado>, headers: &HeaderMap, id: i64) -> Resultado<Response> {
-    admin(estado, headers, Method::DELETE).await?;
+    let quem = quem(estado, headers, Method::DELETE).await?;
     let e = estado.clone();
-    let apagou = bloqueante(move || abrir(&e)?.execute("DELETE FROM convite WHERE id=? AND usado IS NULL", [id]).map_err(erro_db)).await?;
+    let apagou = bloqueante(move || {
+        let con = abrir(&e)?;
+        let espaco: Option<String> = con
+            .query_row("SELECT espaco FROM convite WHERE id=?", [id], |r| r.get(0))
+            .optional()
+            .map_err(erro_db)?
+            .flatten();
+        exigir_convidador(&con, &quem, espaco.as_deref().filter(|_| !quem.admin))?;
+        con.execute("DELETE FROM convite WHERE id=? AND usado IS NULL", [id]).map_err(erro_db)
+    })
+    .await?;
     if apagou == 0 {
         return Err(ErroHttp::novo(StatusCode::NOT_FOUND, "convite_inexistente", "Convite não encontrado."));
     }
@@ -380,13 +506,15 @@ struct Convite {
     email: String,
     nome: Option<String>,
     admin: bool,
+    espaco: Option<String>,
+    papel: Option<String>,
 }
 
 fn convite_valido(con: &Connection, token: &str) -> Resultado<Option<Convite>> {
     con.query_row(
-        "SELECT id, email, nome, admin FROM convite WHERE token_hash=? AND usado IS NULL AND expira>?",
+        "SELECT id, email, nome, admin, espaco, papel FROM convite WHERE token_hash=? AND usado IS NULL AND expira>?",
         params![hash_token(token), agora_unix()],
-        |r| Ok(Convite { id: r.get(0)?, email: r.get(1)?, nome: r.get(2)?, admin: r.get::<_, i64>(3)? != 0 }),
+        |r| Ok(Convite { id: r.get(0)?, email: r.get(1)?, nome: r.get(2)?, admin: r.get::<_, i64>(3)? != 0, espaco: r.get(4)?, papel: r.get(5)? }),
     )
     .optional()
     .map_err(erro_db)
@@ -473,7 +601,9 @@ async fn aceitar_(estado: &Arc<Estado>, ip: IpAddr, headers: &HeaderMap, corpo: 
             conv.admin || papel != 0
         } else {
             let existe: bool = tx.query_row("SELECT 1 FROM agente WHERE nome=? COLLATE NOCASE", [&nome], |_| Ok(())).optional().map_err(erro_db)?.is_some();
-            if existe {
+            // Quem vem de fora da equipe não assume um nome que já apareceu aqui (veria as privadas dele).
+            let de_fora = conv.espaco.as_deref().is_some_and(|e| e != crate::esquema::ESPACO_PADRAO);
+            if existe || nome.eq_ignore_ascii_case("relay") || (de_fora && crate::canais::nome_ja_usado(&tx, &nome)?) {
                 return Err(ErroHttp::novo(StatusCode::CONFLICT, "nome_em_uso", "Esse nome já está em uso. Escolha outro."));
             }
             tx.execute(
@@ -481,9 +611,15 @@ async fn aceitar_(estado: &Arc<Estado>, ip: IpAddr, headers: &HeaderMap, corpo: 
                 params![nome, agora, conv.admin as i64],
             )
             .map_err(erro_db)?;
-            crate::esquema::entrar_no_padrao(&tx, &nome, conv.admin, agora).map_err(erro_db)?;
+            if conv.admin || conv.espaco.is_none() {
+                let papel = if conv.admin { "admin" } else { "membro" };
+                crate::esquema::entrar_no_espaco(&tx, crate::esquema::ESPACO_PADRAO, &nome, papel, agora).map_err(erro_db)?;
+            }
             conv.admin
         };
+        if let Some(e) = &conv.espaco {
+            crate::esquema::entrar_no_espaco(&tx, e, &nome, conv.papel.as_deref().unwrap_or("membro"), agora).map_err(erro_db)?;
+        }
         let r = tx.execute(
             "INSERT INTO conta (nome, email, senha_hash, criado, senha_trocada) VALUES (?,?,?,?,?)",
             params![nome, conv.email, hash, agora, agora],

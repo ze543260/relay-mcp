@@ -159,8 +159,19 @@ pub fn decidir(f: &Fatos, espaco_liberado: bool) -> Acesso {
     }
 }
 
+/// Sala de origem de um canal de reunião. O acesso é o da origem: reunião de canal privado é privada.
+fn sala_da_reuniao(con: &Connection, canal: &str) -> Resultado<Option<String>> {
+    if !canal.contains(".reuniao-") {
+        return Ok(None);
+    }
+    con.query_row("SELECT sala FROM reuniao WHERE canal=? AND sala!=canal LIMIT 1", [canal], |r| r.get(0)).optional().map_err(erro_db)
+}
+
 /// Acesso efetivo, já cortado pelos escopos do token.
 pub fn acesso_canal(con: &Connection, p: &Perfil, canal: &str) -> Resultado<Acesso> {
+    if let Some(origem) = sala_da_reuniao(con, canal)? {
+        return acesso_canal(con, p, &origem);
+    }
     let linha: Option<(String, String, bool)> = con
         .query_row("SELECT espaco, tipo, arquivado IS NOT NULL FROM canal WHERE nome=?", [canal], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -252,9 +263,27 @@ pub fn canais_legiveis(con: &Connection, p: &Perfil, espaco: Option<&str>) -> Re
     Ok(saida)
 }
 
-/// Para as rotas que recebem sala: sala que ainda não é canal é pública (e, se o pedido escreve, vira canal público
-/// do espaço padrão, como no Python); canal existente passa por `exigir_canal`.
+/// Espaço a que um nome de sala pertence. Fora do espaço padrão, o nome do canal leva o espaço na frente
+/// (`acme.geral`): é o que deixa duas equipes terem `#geral` com `msg.sala` ainda sendo a chave do canal.
+pub fn espaco_do_nome(con: &Connection, sala: &str) -> Resultado<String> {
+    if let Some((prefixo, _)) = sala.split_once('.') {
+        let achado: Option<String> = con
+            .query_row("SELECT id FROM espaco WHERE id=?", [prefixo.to_lowercase()], |r| r.get(0))
+            .optional()
+            .map_err(erro_db)?;
+        if let Some(id) = achado {
+            return Ok(id);
+        }
+    }
+    Ok(crate::esquema::ESPACO_PADRAO.to_owned())
+}
+
+/// Para as rotas que recebem sala: canal existente passa por `exigir_canal`. Sala que ainda não é canal pertence ao
+/// espaço do nome dela (`espaco_do_nome`): só membro lê, e o primeiro pedido que escreve a torna canal público de lá.
 pub fn conferir_sala(con: &Connection, p: &Perfil, sala: &str, escrever: bool) -> Resultado<()> {
+    if let Some(origem) = sala_da_reuniao(con, sala)? {
+        return conferir_sala(con, p, &origem, escrever);
+    }
     let existe = con
         .query_row("SELECT 1 FROM canal WHERE nome=?", [sala], |_| Ok(()))
         .optional()
@@ -264,10 +293,14 @@ pub fn conferir_sala(con: &Connection, p: &Perfil, sala: &str, escrever: bool) -
         return exigir_canal(con, p, sala, escrever);
     }
     p.exigir(if escrever { Escopo::CanalEscrever } else { Escopo::CanalLer })?;
+    let espaco = espaco_do_nome(con, sala)?;
+    if !matches!(papel_espaco(con, p, &espaco)?.as_deref(), Some("admin" | "membro")) {
+        return Err(ErroHttp::novo(StatusCode::NOT_FOUND, "canal_inexistente", "Canal não encontrado."));
+    }
     if escrever {
         con.execute(
             "INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado) VALUES (?, ?, 'publico', ?, ?)",
-            params![sala, crate::esquema::ESPACO_PADRAO, p.nome.as_deref().unwrap_or("relay"), crate::comum::agora()],
+            params![sala, espaco, p.nome.as_deref().unwrap_or("relay"), crate::comum::agora()],
         )
         .map_err(erro_db)?;
     }
@@ -275,7 +308,7 @@ pub fn conferir_sala(con: &Connection, p: &Perfil, sala: &str, escrever: bool) -
 }
 
 /// Condição SQL "a sala em `coluna` é legível", igual ao `filtro_canais` do Python, para filtrar listagens numa
-/// consulta só. Sala que não é canal passa (ainda é pública). Mestre: sem filtro.
+/// consulta só. Sala que ainda não é canal (ou mensagem antiga sem sala) só aparece para o espaço padrão. Mestre: sem filtro.
 pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
     if p.mestre {
         return ("1".to_owned(), Vec::new());
@@ -286,20 +319,29 @@ pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
         Some(lista) if lista.is_empty() => "0".to_owned(),
         Some(lista) => format!("c.espaco IN ({})", vec!["?"; lista.len()].join(",")),
     };
-    let sql = format!(
-        "({coluna} IS NULL OR {coluna} NOT IN (SELECT c.nome FROM canal c \
+    let padrao = if p.espaco_liberado(crate::esquema::ESPACO_PADRAO) { "1" } else { "0" };
+    let ilegiveis = format!(
+        "SELECT c.nome FROM canal c \
            LEFT JOIN espaco_membro em ON em.espaco=c.espaco AND em.nome=? \
            LEFT JOIN canal_membro cm ON cm.canal=c.nome AND cm.nome=? \
           WHERE em.papel IS NULL OR NOT ({espacos}) \
              OR (c.tipo='privado' AND cm.papel IS NULL) \
-             OR (c.tipo!='privado' AND em.papel='convidado' AND cm.papel IS NULL)))"
+             OR (c.tipo!='privado' AND em.papel='convidado' AND cm.papel IS NULL)"
     );
-    let mut args = vec![nome.clone(), nome];
+    let sql = format!(
+        "(({coluna} IS NULL OR ({coluna} NOT IN ({ilegiveis}) \
+               AND {coluna} NOT IN (SELECT r.canal FROM reuniao r WHERE r.canal IS NOT NULL AND r.sala IN ({ilegiveis})))) \
+          AND ({coluna} IN (SELECT nome FROM canal) OR ({padrao} AND EXISTS (SELECT 1 FROM espaco_membro \
+               WHERE espaco='equipe' AND nome=? AND papel!='convidado'))))"
+    );
+    let mut args = vec![nome.clone(), nome.clone()];
     if let Some(lista) = &p.espacos {
         let mut l: Vec<String> = lista.iter().cloned().collect();
         l.sort();
         args.extend(l);
     }
+    args.extend(args.clone()); // `ilegiveis` aparece duas vezes
+    args.push(nome);
     (sql, args)
 }
 

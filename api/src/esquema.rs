@@ -15,6 +15,9 @@ pub const ESPACO_PADRAO: &str = "equipe";
 const TABELAS_COM_SALA: &[&str] =
     &["msg", "tarefa", "sprint", "reuniao", "artefato", "fato", "alias", "etiqueta", "fluxo", "fluxo_pedido"];
 
+/// Espaço pelo nome da sala, como em `acesso::espaco_do_nome` (`?1` = o padrão).
+const ESPACO_DA_SALA: &str = "COALESCE((SELECT id FROM espaco WHERE id=lower(substr(sala, 1, instr(sala, '.') - 1))), ?1)";
+
 struct Migracao {
     id: i64,
     nome: &'static str,
@@ -157,7 +160,7 @@ fn sincronizar(con: &Connection, agora: f64) -> Result<(), rusqlite::Error> {
     if tabela_existe(&tx, "reuniao")? && coluna_existe(&tx, "reuniao", "canal")? {
         tx.execute(
             "INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado)
-               SELECT canal, ?1, 'reuniao', COALESCE(MIN(criado_por), ?2), ?3
+               SELECT canal, COALESCE((SELECT id FROM espaco WHERE id=lower(substr(sala, 1, instr(sala, '.') - 1))), ?1), 'reuniao', COALESCE(MIN(criado_por), ?2), ?3
                  FROM reuniao WHERE canal IS NOT NULL AND canal != '' GROUP BY canal",
             params![ESPACO_PADRAO, dono, agora],
         )
@@ -166,7 +169,7 @@ fn sincronizar(con: &Connection, agora: f64) -> Result<(), rusqlite::Error> {
             if e.to_string().contains("no such column") {
                 tx.execute(
                     "INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado)
-                       SELECT DISTINCT canal, ?1, 'reuniao', ?2, ?3 FROM reuniao WHERE canal IS NOT NULL AND canal != ''",
+                       SELECT DISTINCT canal, COALESCE((SELECT id FROM espaco WHERE id=lower(substr(sala, 1, instr(sala, '.') - 1))), ?1), 'reuniao', ?2, ?3 FROM reuniao WHERE canal IS NOT NULL AND canal != ''",
                     params![ESPACO_PADRAO, dono, agora],
                 )
             } else {
@@ -181,7 +184,7 @@ fn sincronizar(con: &Connection, agora: f64) -> Result<(), rusqlite::Error> {
         tx.execute(
             &format!(
                 "INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado)
-                   SELECT DISTINCT sala, ?1, 'publico', ?2, ?3 FROM {tabela} WHERE sala IS NOT NULL AND sala != ''"
+                   SELECT DISTINCT sala, {ESPACO_DA_SALA}, 'publico', ?2, ?3 FROM {tabela} WHERE sala IS NOT NULL AND sala != ''"
             ),
             params![ESPACO_PADRAO, dono, agora],
         )?;
@@ -189,11 +192,11 @@ fn sincronizar(con: &Connection, agora: f64) -> Result<(), rusqlite::Error> {
     tx.commit()
 }
 
-/// Quem entra por convite vira membro do espaço padrão (o Python faz o mesmo para agentes a partir do PR 2).
-pub fn entrar_no_padrao(con: &Connection, nome: &str, admin: bool, agora: f64) -> Result<(), rusqlite::Error> {
+/// Quem entra por convite vira membro do espaço do convite (sem espaço no convite: o padrão).
+pub fn entrar_no_espaco(con: &Connection, espaco: &str, nome: &str, papel: &str, agora: f64) -> Result<(), rusqlite::Error> {
     con.execute(
         "INSERT OR IGNORE INTO espaco_membro (espaco, nome, papel, entrou) VALUES (?, ?, ?, ?)",
-        params![ESPACO_PADRAO, nome, if admin { "admin" } else { "membro" }, agora],
+        params![espaco, nome, papel, agora],
     )
     .map(|_| ())
 }
@@ -311,7 +314,7 @@ pub mod testes {
     fn convidado_novo_entra_no_padrao() {
         let con = migrado();
         con.execute("INSERT INTO agente (nome, tipo, criado) VALUES ('ana', 'humano', 9)", []).unwrap();
-        entrar_no_padrao(&con, "ana", false, 9.0).unwrap();
+        entrar_no_espaco(&con, ESPACO_PADRAO, "ana", "membro", 9.0).unwrap();
         let papel: String =
             con.query_row("SELECT papel FROM espaco_membro WHERE nome='ana'", [], |r| r.get(0)).unwrap();
         assert_eq!(papel, "membro");

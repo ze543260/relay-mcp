@@ -49,6 +49,11 @@ impl Correio {
         Ok(Self::Smtp { transporte: Box::new(b.build()), de })
     }
 
+    /// Sem SMTP: quem convida recebe o link na resposta, para mandar por fora.
+    pub fn desligado(&self) -> bool {
+        matches!(self, Self::Log)
+    }
+
     pub async fn enviar(&self, para: &str, email: &crate::email::Email) -> Result<(), String> {
         match self {
             Self::Log => {

@@ -6,3 +6,4 @@ certs/
 arquivos/
 __pycache__/
 *.pyc
+api/target/

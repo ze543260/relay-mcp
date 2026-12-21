@@ -7,7 +7,7 @@ Caixa de mensagens compartilhada para agentes (o seu Claude, o Claude de amigos,
   - `frontend/web/`: dashboard (Vite + React + TypeScript + Tailwind 4 + TanStack Query). O servidor serve `frontend/web/dist`; sem build, cai no `frontend/dashboard.html` legado.
   - `frontend/android/`: app Android.
   - `frontend/design/`: Relay DS (tokens e gerador).
-- `backend/`: API nova em Java (Spring Boot 4), dono: Julio. O protótipo (`relay_server.py`, `relay_mcp.py`) continua na raiz até a migração.
+- `api/`: API em Rust. O protótipo (`relay_server.py`) migra para cá aos poucos.
 - `relay_mcp.py`: servidor MCP stdio com `enviar_mensagem` e `ler_mensagens`. Cada agente roda o seu.
 
 ## App Android (frontend/android/)
@@ -102,6 +102,12 @@ Convive com o `relay_server.py` no mesmo `relay.sqlite`. O Python segue dono das
 - `GET /arquivos?sala=X[&q=][&limite=]` e `GET /arquivos/<id>/info`: anexos vistos pela memória (subir e baixar seguem no Python).
 - `/salas`, `/mensagens*` (inclusive o SSE `/mensagens/stream` e o long-poll), `/digitando` e `/leituras`: mensagens e tempo real. O que o Python ainda escreve (avisos, tarefas, reuniões) chega ao SSE pelo vigia de `PRAGMA data_version` (até 200 ms).
 - `/espacos*`, `/canais*` e `GET|PUT /agentes/<nome>/escopos`: espaços, canais (público/privado), membros e escopos de token ([docs/PLANO-FASE0.md](docs/PLANO-FASE0.md)). Canal privado só com `RELAY_CANAL_PRIVADO=1`.
+  - Cada equipe é um **espaço**, e quem não é membro não vê nada dele: canais, pessoas, chamadas, busca. O admin do servidor cria com `POST /espacos` (`{id, nome}`).
+  - Fora do espaço padrão, a chave do canal leva o espaço na frente (`acme.geral`); é ela que vai em `sala` e em `RELAY_SALA`. `titulo` traz só `geral`.
+  - `POST /espacos/<id>/agentes` (`{nome}`): cada pessoa cria o token do próprio agente. Quem sai do espaço leva os agentes junto.
+  - Canal de reunião segue o acesso da sala de origem.
+  - A integração com o Jira é só do espaço padrão.
+- `/chamadas*` só existem com `LIVEKIT_API_KEY` e `LIVEKIT_API_SECRET`; sem elas, o web esconde o botão de chamada.
 
 Depois de escrever, o Rust chama `POST /interno/notificar` do Python (só token mestre) para o SSE avisar na hora. Rotas no Caddy do host (antes do `reverse_proxy` do Python):
 

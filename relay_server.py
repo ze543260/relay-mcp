@@ -914,7 +914,51 @@ def filtro_canais(quem: Quem, coluna: str) -> tuple[str, list]:
     """Condição SQL: `coluna` (nome da sala) é de canal que `quem` pode ler. Token mestre: sem filtro."""
     if not _CANAIS["ativo"] or quem.mestre or not quem.nome:
         return "1", []
-    return f"({coluna} IS NULL OR {coluna} NOT IN ({_ILEGIVEIS}))", [quem.nome] * 3
+    # Sala que ainda não é canal (ou mensagem antiga sem sala) só aparece para quem é do espaço padrão.
+    # Canal de reunião segue a sala de origem: reunião de canal privado é privada.
+    return (f"(({coluna} IS NULL OR ({coluna} NOT IN ({_ILEGIVEIS}) AND {coluna} NOT IN ("
+            f"SELECT r.canal FROM reuniao r WHERE r.canal IS NOT NULL AND r.sala IN ({_ILEGIVEIS})))) AND "
+            f"({coluna} IN (SELECT nome FROM canal) OR EXISTS ({_NO_PADRAO})))"), [quem.nome] * 7
+
+
+# `?` é membro do espaço padrão (e o token dele não está preso a outro espaço).
+_NO_PADRAO = f"""SELECT 1 FROM espaco_membro pm LEFT JOIN agente pa ON pa.nome=pm.nome
+     WHERE pm.espaco='{ESPACO_PADRAO}' AND pm.nome=? AND pm.papel!='convidado'
+       AND (pa.espacos IS NULL OR (json_valid(pa.espacos) AND EXISTS (
+              SELECT 1 FROM json_each(pa.espacos) j WHERE j.value IN ('{ESPACO_PADRAO}', '*'))))"""
+
+
+def no_padrao(con: sqlite3.Connection, quem: Quem) -> bool:
+    """Do espaço padrão? O que é da equipe dona do servidor (Jira, avisos em #geral) não vale para os outros espaços."""
+    if quem.mestre or not quem.nome or not canais_ativos(con):
+        return True
+    return con.execute(_NO_PADRAO, (quem.nome,)).fetchone() is not None
+
+
+def filtro_pessoas(quem: Quem, coluna: str) -> tuple[str, list]:
+    """Condição SQL: `coluna` (nome de alguém) divide espaço com `quem`. Admin do servidor vê todos. Quem só
+    aparece na presença (token mestre, de antes dos espaços) é do espaço padrão."""
+    if not _CANAIS["ativo"] or quem.mestre or quem.admin or not quem.nome:
+        return "1", []
+    return (f"""({coluna}=? OR EXISTS (SELECT 1 FROM espaco_membro e1 JOIN espaco_membro e2 ON e2.espaco=e1.espaco
+                  WHERE e1.nome=? AND e2.nome={coluna})
+              OR (NOT EXISTS (SELECT 1 FROM espaco_membro e3 WHERE e3.nome={coluna})
+                  AND NOT EXISTS (SELECT 1 FROM agente a3 WHERE a3.nome={coluna} AND a3.revogado IS NULL)
+                  AND EXISTS ({_NO_PADRAO})))"""), [quem.nome] * 3
+
+
+def conhece(con: sqlite3.Connection, quem: Quem, nome: str) -> bool:
+    if not canais_ativos(con):
+        return True
+    f, args = filtro_pessoas(quem, "x.nome")
+    return con.execute(f"SELECT 1 FROM (SELECT ? AS nome) x WHERE {f}", (nome, *args)).fetchone() is not None
+
+
+def espaco_do_nome(con: sqlite3.Connection, sala: str) -> str:
+    """`acme.geral` é do espaço acme, se ele existir; o resto é do padrão. Igual a api/src/acesso.rs."""
+    prefixo, ponto, _ = sala.partition(".")
+    linha = con.execute("SELECT id FROM espaco WHERE id=?", (prefixo.lower(),)).fetchone() if ponto else None
+    return linha[0] if linha else ESPACO_PADRAO
 
 
 def token_restrito(con: sqlite3.Connection, quem: Quem) -> bool:
@@ -932,9 +976,26 @@ def token_restrito(con: sqlite3.Connection, quem: Quem) -> bool:
 
 
 def acesso_sala(con: sqlite3.Connection, quem: Quem, sala: str) -> str:
-    """'escrever', 'ler', 'nenhum' ou 'desconhecida' (sala que ainda não virou canal: pública)."""
+    """'escrever', 'ler', 'nenhum' ou 'desconhecida' (ainda não virou canal: aberta aos membros do espaço dela)."""
+    if ".reuniao-" in sala:
+        origem = con.execute("SELECT sala FROM reuniao WHERE canal=? AND sala!=canal", (sala,)).fetchone()
+        if origem:
+            return acesso_sala(con, quem, origem[0])
     linha = con.execute("SELECT espaco, tipo, arquivado IS NOT NULL FROM canal WHERE nome=?", (sala,)).fetchone()
     if not linha:
+        if quem.mestre:
+            return "desconhecida"
+        papel = con.execute(
+            "SELECT m.papel, a.espacos FROM espaco_membro m LEFT JOIN agente a ON a.nome=m.nome WHERE m.espaco=? AND m.nome=?",
+            (espaco := espaco_do_nome(con, sala), quem.nome)).fetchone()
+        if not papel or papel[0] == "convidado":
+            return "nenhum"
+        if papel[1] is not None:
+            try:
+                if not {"*", espaco} & set(json.loads(papel[1])):
+                    return "nenhum"
+            except (ValueError, TypeError):
+                return "nenhum"
         return "desconhecida"
     espaco, tipo, arquivado = linha
     if not quem.mestre:
@@ -960,9 +1021,9 @@ def acesso_sala(con: sqlite3.Connection, quem: Quem, sala: str) -> str:
 
 
 def criar_canal_se_novo(con: sqlite3.Connection, sala: str, dono: str) -> None:
-    """Sala nova escrita por aqui vira canal público do espaço padrão na hora (o Rust só sincroniza ao subir)."""
+    """Sala nova escrita por aqui vira canal público do espaço dela na hora (o Rust só sincroniza ao subir)."""
     con.execute("INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado) VALUES (?, ?, 'publico', ?, ?)",
-                (sala, ESPACO_PADRAO, dono, time.time()))
+                (sala, espaco_do_nome(con, sala), dono, time.time()))
 
 
 def entrar_no_padrao(con: sqlite3.Connection, nome: str) -> None:
@@ -1339,10 +1400,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # jira (só leitura: cartão de ticket na conversa e no topo da sala do ticket)
 
+    def _quem_jira(self, con: sqlite3.Connection) -> Quem:
+        """O Jira é da equipe dona do servidor: para os outros espaços é como se não existisse."""
+        quem = self._quem(con)
+        if not no_padrao(con, quem):
+            raise ErroHttp(503, "jira_desligado", "Integração com o Jira não configurada neste relay.")
+        return quem
+
     def jira_config(self, _q: dict) -> None:
         with conectar() as con:
-            self._quem(con)
-        if JIRA is None:
+            daqui = no_padrao(con, self._quem(con))
+        if JIRA is None or not daqui:
             return self._json(200, {"ligado": False, "projetos": [], "site": None})
         self._json(200, {"ligado": True, "projetos": JIRA.projetos, "site": JIRA.site})
 
@@ -1377,13 +1445,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def jira_ticket(self, chave: str) -> None:
         with conectar() as con:
-            self._quem(con)
+            self._quem_jira(con)
         self._json(200, self._ticket_jira(chave), {"Cache-Control": "private, max-age=60"})
 
     def jira_quadro(self, q: dict) -> None:
         """Board do sprint ativo do Jira (o Quadro do relay mostra isto quando a integração está ligada)."""
         with conectar() as con:
-            self._quem(con)
+            self._quem_jira(con)
         self._json(200, self._chamar_jira(self._jira().quadro, q.get("atualizar") == "1"))
 
     def jira_mover(self, chave: str) -> None:
@@ -1391,7 +1459,7 @@ class Handler(BaseHTTPRequestHandler):
         registrado na sala do ticket, se ela existir."""
         corpo = self._corpo()
         with conectar() as con:
-            quem = self._quem(con)
+            quem = self._quem_jira(con)
         valida = self._chave_jira(chave)
         coluna = str(corpo.get("coluna", "")).strip()
         if not coluna:
@@ -1410,7 +1478,7 @@ class Handler(BaseHTTPRequestHandler):
         """Sala do ticket (`dev-123`, o mesmo nome que o ticket-board usa). Idempotente: só a primeira vez
         grava o aviso do relay, que é o que faz a sala existir e aparecer para todos."""
         with conectar() as con:
-            quem = self._quem(con)
+            quem = self._quem_jira(con)
         ticket = self._ticket_jira(chave)  # fora do banco: pode levar segundos no Jira
         sala = ticket["chave"].lower()
         with conectar() as con:
@@ -1470,14 +1538,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def agentes(self, _q: dict) -> None:
         with conectar() as con:
-            self._quem(con)
+            conhecidos, args = filtro_pessoas(self._quem(con), "x.nome")
             linhas = con.execute(
-                """SELECT p.nome, p.visto, a.tipo, a.token_hash IS NOT NULL AND a.revogado IS NULL
+                f"""SELECT * FROM (SELECT p.nome, p.visto, a.tipo, a.token_hash IS NOT NULL AND a.revogado IS NULL
                    FROM presenca p LEFT JOIN agente a ON a.nome = p.nome
                    UNION
                    SELECT a.nome, NULL, a.tipo, a.revogado IS NULL FROM agente a
-                   WHERE a.nome NOT IN (SELECT nome FROM presenca)
-                   ORDER BY 1"""
+                   WHERE a.nome NOT IN (SELECT nome FROM presenca)) x
+                   WHERE {conhecidos} ORDER BY 1""", args
             ).fetchall()
             apelidos = dict(con.execute("SELECT nome, apelido FROM apelido"))
             fotos = dict(con.execute("SELECT nome, versao FROM foto"))
@@ -1846,13 +1914,14 @@ class Handler(BaseHTTPRequestHandler):
             filtro_m, args = filtro_visiveis(quem, eu, False, "m.")
             fc, ac = filtro_canais(quem, "sala")
             ff, af = filtro_canais(quem, "f.sala")
+            fp, ap = filtro_pessoas(quem, "n.nome")
             salas = [s for (s,) in con.execute(
                 f"SELECT sala FROM msg WHERE sala LIKE ? ESCAPE '\\' AND {fc} GROUP BY sala ORDER BY MAX(id) DESC LIMIT ?",
                 (like, *ac, limite))]
             pessoas = [{"nome": n, "apelido": a} for n, a in con.execute(
                 "SELECT n.nome, ap.apelido FROM (SELECT nome FROM agente UNION SELECT nome FROM presenca) n "
-                "LEFT JOIN apelido ap ON ap.nome=n.nome WHERE n.nome LIKE ? ESCAPE '\\' OR ap.apelido LIKE ? ESCAPE '\\' "
-                "ORDER BY n.nome LIMIT ?", (like, like, limite))]
+                "LEFT JOIN apelido ap ON ap.nome=n.nome WHERE (n.nome LIKE ? ESCAPE '\\' OR ap.apelido LIKE ? ESCAPE '\\') "
+                f"AND {fp} ORDER BY n.nome LIMIT ?", (like, like, *ap, limite))]
             tarefas = [{"id": i, "sala": s, "titulo": t, "status": st} for i, s, t, st in con.execute(
                 f"SELECT id, sala, titulo, status FROM tarefa WHERE titulo LIKE ? ESCAPE '\\'{so_sala} AND {fc} "
                 "ORDER BY atualizado DESC LIMIT ?", [like, *args_sala, *ac, limite])]
@@ -1969,7 +2038,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "definido_por=excluded.definido_por, quando=excluded.quando", (nome, apelido, autor, time.time()))
                 except sqlite3.IntegrityError:
                     raise ErroHttp(409, "apelido_em_uso", "Esse apelido já é de outra pessoa.") from None
-                mensagem_sistema(con, "geral", f"✨ **{nome}** agora aparece como **{apelido}**")
+                if no_padrao(con, quem):
+                    mensagem_sistema(con, "geral", f"✨ **{nome}** agora aparece como **{apelido}**")
             else:
                 con.execute("DELETE FROM apelido WHERE nome=?", (nome,))
             registrar_evento(con, "apelido", "geral", 0)
@@ -2453,7 +2523,7 @@ class Handler(BaseHTTPRequestHandler):
         minutos = float(c.get("minutos") or 0)
         with conectar() as con:
             por = self._nome(self._quem(con), c)
-            if "." in sala and sala.split(".", 1)[1].startswith("reuniao-"):
+            if "." in sala and sala.rsplit(".", 1)[1].startswith("reuniao-"):
                 raise ErroHttp(400, "sala_invalida", "Abra a reunião na sala principal, não no canal de outra reunião.")
             if con.execute("SELECT 1 FROM reuniao WHERE sala=? AND estado IN ('aberta','ata')", (sala,)).fetchone():
                 raise ErroHttp(409, "reuniao_em_andamento", "Já existe uma reunião em andamento nesta sala.")
@@ -2466,6 +2536,9 @@ class Handler(BaseHTTPRequestHandler):
             rid = cur.lastrowid
             canal = f"{sala}.reuniao-{rid}"
             con.execute("UPDATE reuniao SET canal=? WHERE id=?", (canal, rid))
+            if canais_ativos(con):
+                con.execute("INSERT OR IGNORE INTO canal (nome, espaco, tipo, dono, criado) VALUES (?, ?, 'reuniao', ?, ?)",
+                            (canal, espaco_do_nome(con, sala), por, agora))
             itens = "\n".join(f"{n}. {p}" for n, p in enumerate(pauta, 1))
             # Sala principal: só o convite. A conversa da reunião acontece no canal dela.
             mensagem_sistema(con, sala,
@@ -2896,6 +2969,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ErroHttp(400, "nome_invalido", "Nome inválido.")
         with conectar() as con:
             quem = self._quem(con)
+            if not conhece(con, quem, nome):
+                raise ErroHttp(404, "participante_inexistente", "Ninguém com esse nome por aqui.")
+            so_canais, args = filtro_canais(quem, "sala")  # tarefas e salas de canal que quem pede não lê ficam de fora
             ag = con.execute("SELECT tipo, dono, criado, revogado, token_hash IS NOT NULL FROM agente WHERE nome=?", (nome,)).fetchone()
             visto = con.execute("SELECT visto FROM presenca WHERE nome=?", (nome,)).fetchone()
             escreveu = con.execute("SELECT MAX(criado) FROM msg WHERE de=?", (nome,)).fetchone()[0]
@@ -2905,9 +2981,10 @@ class Handler(BaseHTTPRequestHandler):
             pers = con.execute("SELECT equipe, papel, foco, tom, limites, editado_por, quando FROM persona WHERE nome=?",
                                (nome,)).fetchone()
             tarefas = con.execute("SELECT id, sala, titulo, status, prioridade FROM tarefa WHERE responsavel=? AND status!='feito' "
-                                  "ORDER BY atualizado DESC LIMIT 20", (nome,)).fetchall()
+                                  f"AND {so_canais} ORDER BY atualizado DESC LIMIT 20", (nome, *args)).fetchall()
             fatos = con.execute("SELECT COUNT(*) FROM fato WHERE autor=? AND estado='vigente'", (nome,)).fetchone()[0]
-            salas = [r[0] for r in con.execute("SELECT sala FROM msg WHERE de=? GROUP BY sala ORDER BY MAX(id) DESC LIMIT 10", (nome,))]
+            salas = [r[0] for r in con.execute(
+                f"SELECT sala FROM msg WHERE de=? AND {so_canais} GROUP BY sala ORDER BY MAX(id) DESC LIMIT 10", (nome, *args))]
             pode = self._pode_editar_perfil(con, quem, nome)
             foto = con.execute("SELECT versao FROM foto WHERE nome=?", (nome,)).fetchone()
             papel_admin = con.execute("SELECT admin FROM agente WHERE nome=? AND revogado IS NULL", (nome,)).fetchone()
@@ -2985,8 +3062,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def ver_foto(self, nome: str) -> None:
         with conectar() as con:
-            self._quem(con)
-            linha = con.execute("SELECT tipo, dados FROM foto WHERE nome=?", (nome,)).fetchone()
+            quem = self._quem(con)
+            linha = con.execute("SELECT tipo, dados FROM foto WHERE nome=?", (nome,)).fetchone() if conhece(con, quem, nome) else None
         if not linha:
             raise ErroHttp(404, "sem_foto", "Sem foto de perfil.")
         self._enviar(200, linha[1], linha[0], {"Cache-Control": "private, max-age=31536000, immutable",

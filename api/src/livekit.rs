@@ -162,6 +162,11 @@ fn como_i64(v: &serde_json::Value) -> i64 {
 }
 
 impl LiveKit {
+    /// Sem chave ou segredo, o servidor roda sem chamadas.
+    pub fn ligado(&self) -> bool {
+        !self.chave.is_empty() && !self.segredo.is_empty()
+    }
+
     pub fn novo(url_interna: String, chave: String, segredo: String) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(5))
