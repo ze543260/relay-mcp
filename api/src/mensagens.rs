@@ -471,6 +471,12 @@ async fn salas(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashM
             let (c, v) = l.map_err(erro_db)?;
             canais.insert(c, v);
         }
+        let mut dados: HashMap<String, (String, String, bool)> = HashMap::new();
+        let mut st = con.prepare("SELECT nome, espaco, tipo, arquivado IS NOT NULL FROM canal").map_err(erro_db)?;
+        for l in st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))).map_err(erro_db)? {
+            let (c, v) = l.map_err(erro_db)?;
+            dados.insert(c, v);
+        }
         let eu = eu_de(&quem, q.get("eu"));
         let contagem = match &eu {
             Some(eu) => nao_lidas(con, &quem, &p, eu)?,
@@ -484,6 +490,12 @@ async fn salas(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashM
                 let (n, m) = sala.as_ref().and_then(|s| contagem.get(s)).copied().unwrap_or((0, 0));
                 item["nao_lidas"] = json!(n);
                 item["mencoes"] = json!(m);
+            }
+            if let Some((espaco, tipo, arquivada)) = sala.as_ref().and_then(|s| dados.get(s)) {
+                item["titulo"] = json!(crate::canais::titulo_canal(sala.as_deref().unwrap_or(""), espaco));
+                item["espaco"] = json!(espaco);
+                item["tipo"] = json!(tipo);
+                item["arquivada"] = json!(arquivada);
             }
             if let Some((i, t, est, pai)) = sala.as_ref().and_then(|s| canais.get(s)) {
                 item["pai"] = json!(pai);

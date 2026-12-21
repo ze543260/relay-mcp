@@ -1,9 +1,12 @@
 //! Espaços, canais, membros e escopos de token (docs/PLANO-FASE0.md, seção 6.1).
 //!
 //! - `GET  /espacos`                                → espaços de que sou membro, com meu papel
+//! - `POST /espacos` `{id, nome}` (admin do servidor) → cria o espaço com o canal `{id}.geral`; `PATCH /espacos/{id}` `{nome}`
+//! - `GET|POST /espacos/{id}/agentes`, `DELETE /espacos/{id}/agentes/{nome}` → os meus agentes de IA no espaço
 //! - `GET|POST /espacos/{id}/membros`, `PATCH|DELETE /espacos/{id}/membros/{nome}`
 //! - `GET  /canais?espaco=`                         → canais que leio (+ privados alheios, só nome, para o admin)
-//! - `POST /canais`                                 → `{nome, espaco?, tipo?, topico?, membros?}`
+//! - `POST /canais`                                 → `{nome, espaco?, tipo?, topico?, membros?}`. Fora do espaço padrão
+//!   o `nome` devolvido (a chave usada em `sala`) leva o espaço na frente: `acme.geral`; `titulo` é só `geral`.
 //! - `GET|PATCH /canais/{nome}`                     → ver; `{topico?, arquivado?}`
 //! - `GET|POST /canais/{nome}/membros`, `DELETE /canais/{nome}/membros/{membro}`
 //! - `GET|PUT /agentes/{nome}/escopos`              → `{escopos: [..]|null, espacos: [..]|null}`
@@ -30,6 +33,9 @@ use crate::Estado;
 
 const TOPICO_MAX: usize = 300;
 const MEMBROS_MAX: usize = 50;
+const ESPACO_NOME_MAX: usize = 60;
+/// Agentes ativos por pessoa em cada espaço.
+const AGENTES_MAX: i64 = 20;
 
 fn erro(status: StatusCode, codigo: &'static str, detalhe: &str) -> ErroHttp {
     ErroHttp::novo(status, codigo, detalhe)
@@ -82,7 +88,7 @@ fn exigir_no_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<Str
         .ok_or_else(|| erro(StatusCode::NOT_FOUND, "espaco_inexistente", "Espaço não encontrado."))
 }
 
-fn exigir_admin_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<()> {
+pub fn exigir_admin_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<()> {
     p.exigir(Escopo::EspacoGerir)?;
     if exigir_no_espaco(con, p, espaco)? != "admin" {
         return Err(proibido("Só o admin do espaço gere os membros."));
@@ -117,6 +123,188 @@ pub fn listar_espacos(con: &Connection, p: &Perfil) -> Resultado<Value> {
     Ok(Value::Array(saida))
 }
 
+fn nome_de_espaco(v: Option<&Value>) -> Resultado<String> {
+    let nome = comum::texto(v).split_whitespace().collect::<Vec<_>>().join(" ");
+    if nome.is_empty() || nome.chars().count() > ESPACO_NOME_MAX {
+        return Err(erro(StatusCode::BAD_REQUEST, "nome_invalido", "Nome do espaço: 1 a 60 caracteres."));
+    }
+    Ok(nome)
+}
+
+/// `acme-dev`: minúsculas, números e hífen (sem ponto, que separa o espaço do canal).
+fn id_de_espaco_valido(id: &str) -> bool {
+    (2..=24).contains(&id.len())
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+}
+
+pub fn criar_espaco(con: &Connection, quem: &Quem, p: &Perfil, c: &Map<String, Value>) -> Resultado<Value> {
+    p.exigir(Escopo::EspacoGerir)?;
+    let Some(eu) = p.nome.clone().filter(|_| quem.admin) else {
+        return Err(proibido("Só o admin do servidor, com a própria conta, cria espaço."));
+    };
+    let id = comum::texto(c.get("id"));
+    if !id_de_espaco_valido(&id) {
+        return Err(erro(StatusCode::BAD_REQUEST, "espaco_invalido", "Endereço do espaço: 2 a 24 letras minúsculas, números ou hífen."));
+    }
+    let nome = nome_de_espaco(c.get("nome"))?;
+    // Canal antigo chamado `acme.algo` passaria a parecer deste espaço.
+    let prefixo_usado = con
+        .query_row("SELECT 1 FROM canal WHERE lower(substr(nome, 1, ?1))=?2 LIMIT 1", params![id.len() as i64 + 1, format!("{id}.")], |_| Ok(()))
+        .optional()
+        .map_err(erro_db)?
+        .is_some();
+    if prefixo_usado || espaco_existe(con, &id)? {
+        return Err(erro(StatusCode::CONFLICT, "espaco_existe", "Esse endereço de espaço já está em uso."));
+    }
+    let t = agora();
+    let tx = con.unchecked_transaction().map_err(erro_db)?;
+    tx.execute("INSERT INTO espaco (id, nome, dono, criado) VALUES (?, ?, ?, ?)", params![id, nome, eu, t]).map_err(erro_db)?;
+    crate::esquema::entrar_no_espaco(&tx, &id, &eu, "admin", t).map_err(erro_db)?;
+    let geral = format!("{id}.geral");
+    tx.execute("INSERT INTO canal (nome, espaco, tipo, dono, criado) VALUES (?, ?, 'publico', ?, ?)", params![geral, id, eu, t])
+        .map_err(erro_db)?;
+    tx.execute("INSERT INTO canal_membro (canal, nome, papel, entrou) VALUES (?, ?, 'dono', ?)", params![geral, eu, t])
+        .map_err(erro_db)?;
+    tx.commit().map_err(erro_db)?;
+    tracing::info!("espaço {id} criado por {eu}");
+    Ok(json!({ "id": id, "nome": nome, "dono": eu, "criado_em": iso(t), "papel": "admin" }))
+}
+
+pub fn renomear_espaco(con: &Connection, p: &Perfil, espaco: &str, c: &Map<String, Value>) -> Resultado<Value> {
+    exigir_admin_espaco(con, p, espaco)?;
+    let nome = nome_de_espaco(c.get("nome"))?;
+    con.execute("UPDATE espaco SET nome=? WHERE id=?", params![nome, espaco]).map_err(erro_db)?;
+    Ok(json!({ "id": espaco, "nome": nome }))
+}
+
+/// Quem não divide espaço com a pessoa nem fica sabendo que ela existe no servidor.
+fn conhece(con: &Connection, p: &Perfil, nome: &str) -> Resultado<bool> {
+    let Some(eu) = p.nome.as_deref().filter(|_| !p.mestre) else { return Ok(true) };
+    con.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agente WHERE nome=?1 AND admin=1 AND revogado IS NULL)
+             OR EXISTS (SELECT 1 FROM agente WHERE nome=?2 AND dono=?1)
+             OR EXISTS (SELECT 1 FROM espaco_membro a JOIN espaco_membro b ON b.espaco=a.espaco WHERE a.nome=?1 AND b.nome=?2)",
+        [eu, nome],
+        |r| r.get(0),
+    )
+    .map_err(erro_db)
+}
+
+// ---------- agentes da própria pessoa ----------
+
+fn exigir_pessoa_no_espaco(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str) -> Resultado<String> {
+    let papel = exigir_no_espaco(con, p, espaco)?;
+    let eu = p.nome.clone().unwrap_or_default();
+    if !comum::humano_confirmado(con, quem)? {
+        return Err(proibido("Só uma pessoa, com a própria conta, cria e revoga agentes."));
+    }
+    if papel == "convidado" {
+        return Err(proibido("Convidado não cria agente."));
+    }
+    Ok(eu)
+}
+
+pub fn meus_agentes(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str) -> Resultado<Value> {
+    let eu = exigir_pessoa_no_espaco(con, quem, p, espaco)?;
+    let mut st = con
+        .prepare(
+            "SELECT a.nome, a.criado, a.token_hash IS NOT NULL, a.escopos FROM agente a
+               JOIN espaco_membro m ON m.nome=a.nome AND m.espaco=?1
+              WHERE a.dono=?2 AND a.tipo='ia' AND a.revogado IS NULL ORDER BY a.nome",
+        )
+        .map_err(erro_db)?;
+    let itens = st
+        .query_map([espaco, &eu], |r| {
+            Ok(json!({ "nome": r.get::<_, String>(0)?, "criado_em": iso(r.get(1)?), "tem_token": r.get::<_, bool>(2)?,
+                       "escopos": json_ou_nulo(r.get(3)?) }))
+        })
+        .map_err(erro_db)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(erro_db)?;
+    Ok(Value::Array(itens))
+}
+
+/// Nome que ninguém usa nem usou: quem assume um nome antigo passaria a ver as mensagens privadas dele.
+pub fn nome_ja_usado(con: &Connection, nome: &str) -> Resultado<bool> {
+    if nome.eq_ignore_ascii_case("relay") || nome == "*" {
+        return Ok(true);
+    }
+    con.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agente WHERE nome=?1 COLLATE NOCASE) OR EXISTS (SELECT 1 FROM presenca WHERE nome=?1 COLLATE NOCASE)
+             OR EXISTS (SELECT 1 FROM apelido WHERE apelido=?1 COLLATE NOCASE)
+             OR EXISTS (SELECT 1 FROM msg WHERE de=?1 COLLATE NOCASE OR para=?1 COLLATE NOCASE)",
+        [nome],
+        |r| r.get(0),
+    )
+    .map_err(erro_db)
+}
+
+/// Token novo para um agente de IA meu. O token só aparece nesta resposta. Nome de agente meu revogado pode voltar.
+pub fn criar_meu_agente(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str, c: &Map<String, Value>) -> Resultado<Value> {
+    let eu = exigir_pessoa_no_espaco(con, quem, p, espaco)?;
+    let nome = comum::texto(c.get("nome")).trim().to_owned();
+    if !auth::nome_valido(&nome) {
+        return Err(erro(StatusCode::BAD_REQUEST, "nome_invalido", "Nome deve ter 1–32 caracteres: letras, números, . - _"));
+    }
+    let em_uso = || erro(StatusCode::CONFLICT, "nome_em_uso", "Esse nome já está em uso. Escolha outro.");
+    let meu_revogado = con
+        .query_row("SELECT 1 FROM agente WHERE nome=? AND dono=? AND tipo='ia' AND revogado IS NOT NULL", [&nome, &eu], |_| Ok(()))
+        .optional()
+        .map_err(erro_db)?
+        .is_some();
+    if !meu_revogado && nome_ja_usado(con, &nome)? {
+        return Err(em_uso());
+    }
+    let quantos: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM agente a JOIN espaco_membro m ON m.nome=a.nome AND m.espaco=? WHERE a.dono=? AND a.revogado IS NULL",
+            [espaco, &eu],
+            |r| r.get(0),
+        )
+        .map_err(erro_db)?;
+    if quantos >= AGENTES_MAX {
+        return Err(erro(StatusCode::CONFLICT, "agentes_demais", "Você já tem 20 agentes neste espaço. Revogue um antes."));
+    }
+    let token = format!("rly_{}", crate::sessao::novo_id()?);
+    let t = agora();
+    let tx = con.unchecked_transaction().map_err(erro_db)?;
+    if meu_revogado {
+        // Volta só neste espaço: o que ele alcançava antes de ser revogado não volta junto.
+        for sql in ["DELETE FROM espaco_membro WHERE nome=?", "DELETE FROM canal_membro WHERE nome=?"] {
+            tx.execute(sql, [&nome]).map_err(erro_db)?;
+        }
+        tx.execute(
+            "UPDATE agente SET token_hash=?, criado=?, revogado=NULL, admin=0, escopos=NULL, espacos=NULL WHERE nome=?",
+            params![auth::hash_token(&token), t, nome],
+        )
+        .map_err(erro_db)?;
+    } else {
+        tx.execute(
+            "INSERT INTO agente (nome, tipo, token_hash, criado, dono) VALUES (?, 'ia', ?, ?, ?)",
+            params![nome, auth::hash_token(&token), t, eu],
+        )
+        .map_err(erro_db)?;
+    }
+    crate::esquema::entrar_no_espaco(&tx, espaco, &nome, "membro", t).map_err(erro_db)?;
+    tx.commit().map_err(erro_db)?;
+    tracing::info!("agente {nome} criado por {eu} em {espaco}");
+    Ok(json!({ "nome": nome, "tipo": "ia", "dono": eu, "token": token }))
+}
+
+pub fn revogar_meu_agente(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str, nome: &str) -> Resultado<()> {
+    let eu = exigir_pessoa_no_espaco(con, quem, p, espaco)?;
+    let n = con
+        .execute("UPDATE agente SET revogado=? WHERE nome=? AND dono=? AND tipo='ia' AND revogado IS NULL", params![agora(), nome, eu])
+        .map_err(erro_db)?;
+    if n == 0 {
+        return Err(erro(StatusCode::NOT_FOUND, "agente_inexistente", "Você não tem agente ativo com esse nome."));
+    }
+    con.execute("DELETE FROM sessao WHERE nome=? AND admin=0", [nome]).map_err(erro_db)?;
+    Ok(())
+}
+
 pub fn membros_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<Value> {
     exigir_no_espaco(con, p, espaco)?;
     let mut st = con
@@ -149,7 +337,7 @@ fn admins_do_espaco(con: &Connection, espaco: &str) -> Resultado<i64> {
 pub fn por_no_espaco(con: &Connection, p: &Perfil, espaco: &str, c: &Map<String, Value>) -> Resultado<Value> {
     exigir_admin_espaco(con, p, espaco)?;
     let nome = comum::texto(c.get("nome"));
-    if !agente_ativo(con, &nome)? {
+    if !agente_ativo(con, &nome)? || !conhece(con, p, &nome)? {
         return Err(erro(StatusCode::NOT_FOUND, "agente_inexistente", "Agente não existe ou foi revogado."));
     }
     let papel = papel_de_espaco(c.get("papel").or(Some(&Value::from("membro"))))?;
@@ -181,7 +369,8 @@ pub fn mudar_papel_espaco(con: &Connection, p: &Perfil, espaco: &str, nome: &str
     Ok(json!({ "nome": nome, "papel": papel }))
 }
 
-/// Tirar do espaço tira também dos canais do espaço (o acesso já cairia pela regra; assim não sobra lixo).
+/// Tirar do espaço tira também dos canais do espaço (o acesso já cairia pela regra; assim não sobra lixo) e leva
+/// junto os agentes da pessoa: senão o Claude de quem saiu continuaria lendo tudo.
 pub fn tirar_do_espaco(con: &Connection, p: &Perfil, espaco: &str, nome: &str) -> Resultado<()> {
     let eu_mesmo = p.nome.as_deref() == Some(nome);
     if eu_mesmo {
@@ -199,11 +388,19 @@ pub fn tirar_do_espaco(con: &Connection, p: &Perfil, espaco: &str, nome: &str) -
     }
     let tx = con.unchecked_transaction().map_err(erro_db)?;
     tx.execute(
-        "DELETE FROM canal_membro WHERE nome=?1 AND canal IN (SELECT nome FROM canal WHERE espaco=?2)",
+        "DELETE FROM canal_membro WHERE (nome=?1 OR nome IN (SELECT nome FROM agente WHERE dono=?1))
+            AND canal IN (SELECT nome FROM canal WHERE espaco=?2)",
         params![nome, espaco],
     )
     .map_err(erro_db)?;
-    tx.execute("DELETE FROM espaco_membro WHERE espaco=? AND nome=?", params![espaco, nome]).map_err(erro_db)?;
+    tx.execute(
+        "DELETE FROM espaco_membro WHERE espaco=?2 AND (nome=?1 OR nome IN (SELECT nome FROM agente WHERE dono=?1))",
+        params![nome, espaco],
+    )
+    .map_err(erro_db)?;
+    if admins_do_espaco(&tx, espaco)? == 0 {
+        return Err(erro(StatusCode::CONFLICT, "ultimo_admin", "O espaço precisa de pelo menos um admin."));
+    }
     tx.commit().map_err(erro_db)
 }
 
@@ -266,11 +463,19 @@ fn ver_canal(con: &Connection, p: &Perfil, nome: &str) -> Resultado<Option<Visao
     Ok(Some(Visao { canal, acesso, admin_espaco, dono_canal }))
 }
 
+/// Nome para mostrar: sem o espaço na frente.
+pub fn titulo_canal<'a>(nome: &'a str, espaco: &str) -> &'a str {
+    if espaco == ESPACO_PADRAO {
+        return nome;
+    }
+    nome.split_once('.').filter(|(e, t)| e.eq_ignore_ascii_case(espaco) && !t.is_empty()).map_or(nome, |(_, t)| t)
+}
+
 fn canal_json(con: &Connection, v: &Visao, eu: Option<&str>) -> Resultado<Value> {
     let c = &v.canal;
     let legivel = v.acesso != Acesso::Nenhum;
     let mut j = json!({
-        "nome": c.nome, "espaco": c.espaco, "tipo": c.tipo, "dono": c.dono,
+        "nome": c.nome, "titulo": titulo_canal(&c.nome, &c.espaco), "espaco": c.espaco, "tipo": c.tipo, "dono": c.dono,
         "arquivado_em": c.arquivado.map(iso), "criado_em": iso(c.criado), "legivel": legivel,
         "pode_escrever": v.acesso == Acesso::Escrever,
         "meu_papel": papel_no_canal(con, &c.nome, eu)?,
@@ -328,12 +533,25 @@ fn topico(v: Option<&Value>) -> Resultado<Option<String>> {
 
 pub fn criar_canal(con: &Connection, p: &Perfil, c: &Map<String, Value>, privado_ligado: bool) -> Resultado<Value> {
     p.exigir(Escopo::CanalGerir)?;
-    let nome = comum::texto(c.get("nome"));
+    let pedido = comum::texto(c.get("nome"));
+    comum::validar_sala(&pedido)?;
+    // Sem `espaco`, o nome decide (`acme.front` é do espaço acme), como na primeira mensagem de uma sala nova.
+    let espaco = match Some(comum::texto(c.get("espaco"))).filter(|e| !e.is_empty()) {
+        Some(e) => e,
+        None => acesso::espaco_do_nome(con, &pedido)?,
+    };
+    let nome = if espaco == ESPACO_PADRAO || titulo_canal(&pedido, &espaco) != pedido {
+        pedido
+    } else {
+        format!("{espaco}.{pedido}")
+    };
     comum::validar_sala(&nome)?;
-    let espaco = Some(comum::texto(c.get("espaco"))).filter(|e| !e.is_empty()).unwrap_or_else(|| ESPACO_PADRAO.to_owned());
     let papel = exigir_no_espaco(con, p, &espaco)?;
     if papel == "convidado" {
         return Err(proibido("Convidado não cria canal."));
+    }
+    if acesso::espaco_do_nome(con, &nome)? != espaco {
+        return Err(erro(StatusCode::BAD_REQUEST, "canal_de_outro_espaco", "Esse nome começa com o endereço de outro espaço."));
     }
     let tipo = Some(comum::texto(c.get("tipo"))).filter(|t| !t.is_empty()).unwrap_or_else(|| "publico".to_owned());
     if !["publico", "privado"].contains(&tipo.as_str()) {
@@ -550,6 +768,29 @@ fn sem_conteudo() -> StatusCode {
 
 pub async fn espacos(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Value>> {
     com_perfil(&e, h, Method::GET, |con, p, _| listar_espacos(con, p)).await.map(Json)
+}
+
+pub async fn espaco_criar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Resultado<(StatusCode, Json<Value>)> {
+    let c = comum::corpo_json(&corpo)?;
+    com_perfil(&e, h, Method::POST, move |con, p, quem| criar_espaco(con, quem, p, &c)).await.map(|v| (StatusCode::CREATED, Json(v)))
+}
+
+pub async fn espaco_renomear(State(e): State<Arc<Estado>>, Path(id): Path<String>, h: HeaderMap, corpo: Bytes) -> Resultado<Json<Value>> {
+    let c = comum::corpo_json(&corpo)?;
+    com_perfil(&e, h, Method::PATCH, move |con, p, _| renomear_espaco(con, p, &id, &c)).await.map(Json)
+}
+
+pub async fn agentes_meus(State(e): State<Arc<Estado>>, Path(id): Path<String>, h: HeaderMap) -> Resultado<Json<Value>> {
+    com_perfil(&e, h, Method::GET, move |con, p, quem| meus_agentes(con, quem, p, &id)).await.map(Json)
+}
+
+pub async fn agente_criar(State(e): State<Arc<Estado>>, Path(id): Path<String>, h: HeaderMap, corpo: Bytes) -> Resultado<(StatusCode, Json<Value>)> {
+    let c = comum::corpo_json(&corpo)?;
+    com_perfil(&e, h, Method::POST, move |con, p, quem| criar_meu_agente(con, quem, p, &id, &c)).await.map(|v| (StatusCode::CREATED, Json(v)))
+}
+
+pub async fn agente_revogar(State(e): State<Arc<Estado>>, Path((id, nome)): Path<(String, String)>, h: HeaderMap) -> Resultado<StatusCode> {
+    com_perfil(&e, h, Method::DELETE, move |con, p, quem| revogar_meu_agente(con, quem, p, &id, &nome)).await.map(|()| sem_conteudo())
 }
 
 pub async fn espaco_membros(State(e): State<Arc<Estado>>, Path(id): Path<String>, h: HeaderMap) -> Resultado<Json<Value>> {

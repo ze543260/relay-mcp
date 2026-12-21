@@ -101,21 +101,17 @@ fn env(nome: &str, padrao: &str) -> String {
     std::env::var(nome).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| padrao.to_owned())
 }
 
-fn obrigatoria(nome: &str) -> String {
-    std::env::var(nome).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        eprintln!("defina {nome}");
-        std::process::exit(2)
-    })
-}
-
 pub fn rotas(estado: Arc<Estado>) -> Router {
-    let normais = Router::new()
-        .route("/chamadas/saude", get(|| async { Json(json!({ "ok": true, "servico": "relay-api", "versao": env!("CARGO_PKG_VERSION") })) }))
+    // Sem LiveKit configurado, as rotas de chamada nem existem: 404 `rota`, e o web esconde o botão.
+    let chamadas = Router::new()
         .route("/chamadas", get(chamadas::listar))
         .route("/chamadas/{sala}", get(chamadas::ver))
         .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
         .route("/chamadas/{sala}/transcricao", post(chamadas::transcricao))
-        .route("/chamadas/webhook", post(chamadas::webhook))
+        .route("/chamadas/webhook", post(chamadas::webhook));
+    let normais = Router::new()
+        .route("/chamadas/saude", get(|| async { Json(json!({ "ok": true, "servico": "relay-api", "versao": env!("CARGO_PKG_VERSION") })) }))
+        .merge(if estado.livekit.ligado() { chamadas } else { Router::new() })
         .route("/sessao", post(sessao::entrar).delete(sessao::sair))
         .route("/conta", get(contas::minha_conta))
         .route("/conta/senha", post(contas::trocar_senha))
@@ -131,7 +127,10 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/pilha/proxima", post(pilha::proxima))
         .route("/arquivos", get(arquivos::da_sala))
         .route("/arquivos/{id}/info", get(arquivos::info))
-        .route("/espacos", get(canais::espacos))
+        .route("/espacos", get(canais::espacos).post(canais::espaco_criar))
+        .route("/espacos/{id}", patch(canais::espaco_renomear))
+        .route("/espacos/{id}/agentes", get(canais::agentes_meus).post(canais::agente_criar))
+        .route("/espacos/{id}/agentes/{nome}", delete(canais::agente_revogar))
         .route("/espacos/{id}/membros", get(canais::espaco_membros).post(canais::espaco_por))
         .route("/espacos/{id}/membros/{nome}", patch(canais::espaco_mudar).delete(canais::espaco_tirar))
         .route("/canais", get(canais::canais).post(canais::canal_criar))
@@ -155,6 +154,26 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .with_state(estado)
 }
 
+/// `relay-api convite-admin <email>`: imprime o link do primeiro admin (ou de um novo, se alguém perdeu o acesso).
+/// Só quem já tem acesso ao servidor roda isto; o link vale 7 dias e funciona uma vez.
+fn comando_unico(estado: &Estado, comando: &str) -> i32 {
+    let email = std::env::args().nth(2).unwrap_or_default();
+    if comando != "convite-admin" || email.is_empty() {
+        eprintln!("uso: relay-api convite-admin <email>");
+        return 2;
+    }
+    match contas::convite_de_admin(estado, &email) {
+        Ok(link) => {
+            println!("{link}");
+            0
+        }
+        Err(motivo) => {
+            eprintln!("{motivo}");
+            1
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -172,8 +191,8 @@ async fn main() {
         token_mestre,
         livekit: livekit::LiveKit::novo(
             env("LIVEKIT_URL", "http://127.0.0.1:7880"),
-            obrigatoria("LIVEKIT_API_KEY"),
-            obrigatoria("LIVEKIT_API_SECRET"),
+            env("LIVEKIT_API_KEY", ""),
+            env("LIVEKIT_API_SECRET", ""),
         ),
         livekit_publica: env("LIVEKIT_URL_PUBLICA", "/lk"),
         relay_py: std::env::var("RELAY_PY_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
@@ -202,6 +221,10 @@ async fn main() {
     if let Err(e) = esquema::migrar(&estado.db) {
         eprintln!("migrar esquema (espaços e canais): {e}");
         std::process::exit(2);
+    }
+
+    if let Some(comando) = std::env::args().nth(1) {
+        std::process::exit(comando_unico(&estado, &comando));
     }
 
     estado.tempo_real.vigiar(estado.db.clone());

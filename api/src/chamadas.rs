@@ -16,7 +16,9 @@ use axum::Json;
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
+use crate::acesso::{self, Perfil};
 use crate::auth::{self, Quem};
+use crate::comum;
 use crate::erro::{ErroHttp, Resultado};
 use crate::livekit::{Participante, SalaAtiva};
 use crate::Estado;
@@ -53,13 +55,15 @@ fn validar_sala(sala: &str) -> Resultado<()> {
 }
 
 /// Autentica e, se `declarado` vier, resolve o nome e o apelido (para exibir na chamada). Tudo num só acesso ao banco.
-async fn quem_e_apelido(estado: &Estado, headers: HeaderMap, metodo: Method, declarado: Option<String>)
+/// `canal`: a sala do pedido e se ele escreve nela; sem acesso ao canal, 404 como nas mensagens.
+async fn quem_e_apelido(estado: &Estado, headers: HeaderMap, metodo: Method, declarado: Option<String>, canal: (String, bool))
     -> Resultado<(Quem, Option<(String, Option<String>)>)> {
     let db = estado.db.clone();
     let mestre = estado.token_mestre.clone();
     tokio::task::spawn_blocking(move || {
         let con = auth::abrir(&db).map_err(|e| ErroHttp::interno("sqlite abrir", e))?;
         let quem = auth::identificar(&con, &headers, &metodo, &mestre)?;
+        acesso::conferir_sala(&con, &Perfil::carregar(&con, &quem)?, &canal.0, canal.1)?;
         let Some(declarado) = declarado else { return Ok((quem, None)) };
         let nome = quem.nome_efetivo(Some(&declarado).filter(|s| !s.is_empty()).map(String::as_str))?;
         let apelido: Option<String> = con
@@ -73,13 +77,18 @@ async fn quem_e_apelido(estado: &Estado, headers: HeaderMap, metodo: Method, dec
 }
 
 pub async fn listar(State(estado): State<Arc<Estado>>, headers: HeaderMap) -> Resultado<Json<Vec<SalaAtiva>>> {
-    quem_e_apelido(&estado, headers, Method::GET, None).await?;
-    Ok(Json(estado.livekit.salas_ativas().await?))
+    let perfil = comum::com_banco(&estado, headers.clone(), Method::GET, |con, quem| Perfil::carregar(con, &quem)).await?;
+    let mut ativas = estado.livekit.salas_ativas().await?;
+    comum::com_banco(&estado, headers, Method::GET, move |con, _| {
+        ativas.retain(|s| acesso::conferir_sala(con, &perfil, &s.sala, false).is_ok());
+        Ok(Json(ativas))
+    })
+    .await
 }
 
 pub async fn ver(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, headers: HeaderMap) -> Resultado<Json<Chamada>> {
     validar_sala(&sala)?;
-    quem_e_apelido(&estado, headers, Method::GET, None).await?;
+    quem_e_apelido(&estado, headers, Method::GET, None, (sala.clone(), false)).await?;
     let participantes = estado.livekit.participantes(&sala).await?;
     Ok(Json(Chamada { ativa: !participantes.is_empty(), participantes, sala }))
 }
@@ -88,7 +97,7 @@ pub async fn entrar(State(estado): State<Arc<Estado>>, Path(sala): Path<String>,
                     corpo: Option<Json<PedidoEntrar>>) -> Resultado<Json<Entrada>> {
     validar_sala(&sala)?;
     let pedido = corpo.map(|Json(p)| p).unwrap_or_default();
-    let (_, nomes) = quem_e_apelido(&estado, headers, Method::POST, Some(pedido.de.unwrap_or_default())).await?;
+    let (_, nomes) = quem_e_apelido(&estado, headers, Method::POST, Some(pedido.de.unwrap_or_default()), (sala.clone(), true)).await?;
     let (nome, apelido) = nomes.expect("pedido com nome");
     let exibicao = apelido.unwrap_or_else(|| nome.clone());
     let token = estado.livekit.token_entrada(&sala, &nome, &exibicao)?;
@@ -119,7 +128,7 @@ fn metadados_transcricao(por: &str) -> String {
 pub async fn transcricao(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, headers: HeaderMap,
                          Json(pedido): Json<PedidoTranscricao>) -> Resultado<StatusCode> {
     validar_sala(&sala)?;
-    let (_, nomes) = quem_e_apelido(&estado, headers, Method::POST, Some(pedido.de.unwrap_or_default())).await?;
+    let (_, nomes) = quem_e_apelido(&estado, headers, Method::POST, Some(pedido.de.unwrap_or_default()), (sala.clone(), true)).await?;
     let (nome, apelido) = nomes.expect("pedido com nome");
     let exibicao = apelido.unwrap_or_else(|| nome.clone());
     let participantes = estado.livekit.participantes(&sala).await?;
