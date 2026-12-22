@@ -1,4 +1,4 @@
-// Gerado por design/gerar.py a partir de design/tokens.json (Relay DS 1.1.0). Não edite à mão.
+// Gerado por design/gerar.py a partir de design/tokens.json (Relay DS 1.2.0). Não edite à mão.
 package dev.josev.relay.ui.tema
 
 import androidx.compose.ui.graphics.Color
@@ -33,7 +33,7 @@ object Tokens {
         val bordaForte = Color(0xFF3A3935)
         val bordaCampo = Color(0xFF75736C)
         val texto = Color(0xFFECEBE6)
-        val suave = Color(0xFF93918A)
+        val suave = Color(0xFFA09E97)
         val acento = Color(0xFFD97757)
         val acentoTexto = Color(0xFF1D1C1A)
         val acentoFundo = Color(0xFF33241E)
@@ -41,6 +41,7 @@ object Tokens {
         val erro = Color(0xFFE5675D)
     }
     val agentes = listOf(Color(0xFFB4593B), Color(0xFF3775CB), Color(0xFF2B8353), Color(0xFF8256E7), Color(0xFF946F10), Color(0xFFCB4338), Color(0xFF0B818C), Color(0xFFB05097))
+    val agentesEscuro = listOf(Color(0xFFD97757), Color(0xFF6FA3E8), Color(0xFF55B585), Color(0xFFA98BF5), Color(0xFFCDA23A), Color(0xFFE8766C), Color(0xFF3FB4BF), Color(0xFFD483BE))
     object Raio {
         val sm = 6.dp
         val md = 8.dp

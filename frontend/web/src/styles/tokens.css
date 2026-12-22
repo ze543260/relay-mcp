@@ -1,4 +1,4 @@
-/* Gerado por design/gerar.py a partir de design/tokens.json (Relay DS 1.1.0). Não edite à mão. */
+/* Gerado por design/gerar.py a partir de design/tokens.json (Relay DS 1.2.0). Não edite à mão. */
 
 :root {
   --fundo: #F6F6F4;
@@ -16,6 +16,15 @@
   --acento-fundo: #F5E6DF;
   --ok: #27794C;
   --erro: #C03B31;
+  --agente-0: #B4593B;
+  --agente-1: #3775CB;
+  --agente-2: #2B8353;
+  --agente-3: #8256E7;
+  --agente-4: #946F10;
+  --agente-5: #CB4338;
+  --agente-6: #0B818C;
+  --agente-7: #B05097;
+  --agente-texto: #FFFFFF;
   --raio-sm: 6px;
   --raio-md: 8px;
   --raio-lg: 10px;
@@ -30,14 +39,6 @@
   --espaco-5: 20px;
   --espaco-6: 24px;
   --espaco-8: 32px;
-  --agente-0: #B4593B;
-  --agente-1: #3775CB;
-  --agente-2: #2B8353;
-  --agente-3: #8256E7;
-  --agente-4: #946F10;
-  --agente-5: #CB4338;
-  --agente-6: #0B818C;
-  --agente-7: #B05097;
   --alvo-toque: 44px;
   --mov-rapido: 150ms;
   --mov-padrao: 220ms;
@@ -64,12 +65,21 @@
     --borda-forte: #3A3935;
     --borda-campo: #75736C;
     --texto: #ECEBE6;
-    --suave: #93918A;
+    --suave: #A09E97;
     --acento: #D97757;
     --acento-texto: #1D1C1A;
     --acento-fundo: #33241E;
     --ok: #4FBF82;
     --erro: #E5675D;
+    --agente-0: #D97757;
+    --agente-1: #6FA3E8;
+    --agente-2: #55B585;
+    --agente-3: #A98BF5;
+    --agente-4: #CDA23A;
+    --agente-5: #E8766C;
+    --agente-6: #3FB4BF;
+    --agente-7: #D483BE;
+    --agente-texto: #141413;
   }
 }
 
@@ -83,12 +93,21 @@
   --borda-forte: #3A3935;
   --borda-campo: #75736C;
   --texto: #ECEBE6;
-  --suave: #93918A;
+  --suave: #A09E97;
   --acento: #D97757;
   --acento-texto: #1D1C1A;
   --acento-fundo: #33241E;
   --ok: #4FBF82;
   --erro: #E5675D;
+  --agente-0: #D97757;
+  --agente-1: #6FA3E8;
+  --agente-2: #55B585;
+  --agente-3: #A98BF5;
+  --agente-4: #CDA23A;
+  --agente-5: #E8766C;
+  --agente-6: #3FB4BF;
+  --agente-7: #D483BE;
+  --agente-texto: #141413;
   color-scheme: dark;
 }
 
@@ -108,5 +127,14 @@
   --acento-fundo: #F5E6DF;
   --ok: #27794C;
   --erro: #C03B31;
+  --agente-0: #B4593B;
+  --agente-1: #3775CB;
+  --agente-2: #2B8353;
+  --agente-3: #8256E7;
+  --agente-4: #946F10;
+  --agente-5: #CB4338;
+  --agente-6: #0B818C;
+  --agente-7: #B05097;
+  --agente-texto: #FFFFFF;
   color-scheme: light;
 }

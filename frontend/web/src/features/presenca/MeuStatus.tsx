@@ -8,11 +8,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { NativeSelect } from "@/components/ui/native-select";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
 import type { EstadoStatus, ModoStatus } from "@/shared/api/tipos";
 import { textos } from "@/shared/lib/textos";
 import { PontoStatus } from "./PontoStatus";
-import { useDefinirStatus, useMeuStatus } from "./status";
+import { textoStatus, useDefinirStatus, useMeuStatus } from "./status";
 
 const t = textos.status;
 const MODOS: ModoStatus[] = ["auto", "ausente", "ocupado", "invisivel"];
@@ -25,7 +24,7 @@ const ateMeiaNoite = () => {
   return Math.max(60, Math.round((d.getTime() - Date.now()) / 1000));
 };
 
-/** Botão de status no rodapé da lateral: escolher o modo (Disponível, Ausente, Não perturbe, Invisível)
+/** Botão de status ao lado do nome da pessoa: escolher o modo (Disponível, Ausente, Não perturbe, Invisível)
  * e a mensagem com emoji e prazo, como no Discord/Teams. */
 export function MeuStatus({ ativo }: { ativo: boolean }) {
   const { data: st } = useMeuStatus(ativo);
@@ -33,14 +32,13 @@ export function MeuStatus({ ativo }: { ativo: boolean }) {
   const [editando, setEditando] = useState(false);
   if (!st) return null;
   const estado: EstadoStatus = st.modo === "invisivel" ? "offline" : st.estado;
-  const rotulo = st.texto || st.emoji ? [st.emoji, st.texto].filter(Boolean).join(" ") : t.modos[st.modo];
+  const ate = st.expira_em ? `, ${t.ate(new Date(st.expira_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }))}` : "";
+  const rotulo = textoStatus(st) + ate;
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger render={<SidebarMenuButton size="sm" className="text-muted-foreground" aria-label={t.seu(t.modos[st.modo]!)} />}>
-          <PontoStatus estado={estado} comRotulo={false} />
-          <span className="min-w-0 flex-1 truncate">{rotulo}</span>
-          {st.expira_em && <span className="text-[11px]">{t.ate(new Date(st.expira_em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }))}</span>}
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon" className="size-11 md:size-9" aria-label={t.seu(t.modos[st.modo]!)} title={rotulo} />}>
+          <PontoStatus estado={estado} comRotulo={false} className="size-3" />
         </DropdownMenuTrigger>
         <DropdownMenuContent side="top" align="start" className="min-w-64">
           <DropdownMenuGroup>

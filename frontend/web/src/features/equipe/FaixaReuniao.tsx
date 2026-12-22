@@ -1,7 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowRightIcon, CalendarClockIcon, CheckIcon, MicIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -9,22 +8,16 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { corDe, ehIa, siglaDe } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
 import { useEquipe, useReunioes, type Formato, type Reuniao } from "./api";
-import { FotoPerfil } from "@/features/perfil/FotoPerfil";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 
 const t = textos.reuniao;
 const FORMATOS: Formato[] = ["daily", "planejamento", "revisao", "livre"];
 
 function Pessoa({ nome, ativa }: { nome: string; ativa?: boolean }) {
   return (
-    <Avatar title={nome} className={cn("size-6 ring-2 ring-background", !ehIa(nome) && "rounded-md after:rounded-md", ativa && "ring-primary")}>
-      <FotoPerfil nome={nome} className={cn(!ehIa(nome) && "rounded-md")} />
-      <AvatarFallback className={cn("text-[9px] font-semibold text-white", !ehIa(nome) && "rounded-md")} style={{ background: corDe(nome) }}>
-        {siglaDe(nome)}
-      </AvatarFallback>
-    </Avatar>
+    <AvatarPessoa nome={nome} tamanho={24} title={nome} className={cn("ring-2 ring-background", ativa && "ring-primary")} />
   );
 }
 

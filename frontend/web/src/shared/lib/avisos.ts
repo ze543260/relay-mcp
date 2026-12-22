@@ -10,13 +10,13 @@ const suportado = typeof window !== "undefined" && "Notification" in window;
  * Aba em segundo plano: contador no título e notificação do sistema para
  * menção (@eu) ou mensagem privada para mim. Opt-in pelo menu do usuário.
  */
-export function useAvisos(eu: string, sala: string) {
+export function useAvisos(eu: string, titulo: string) {
   const [ativas, setAtivas] = useState(() => suportado && Notification.permission === "granted" && ler(CHAVE) === "1");
   const naoVistas = useRef(0);
 
   const atualizarTitulo = useCallback(() => {
-    document.title = `${naoVistas.current > 0 ? `(${naoVistas.current}) ` : ""}#${sala} · Relay`;
-  }, [sala]);
+    document.title = `${naoVistas.current > 0 ? `(${naoVistas.current}) ` : ""}${titulo} · Relay`;
+  }, [titulo]);
 
   useEffect(() => {
     const aoVoltar = () => { if (!document.hidden) { naoVistas.current = 0; atualizarTitulo(); } };
@@ -25,7 +25,7 @@ export function useAvisos(eu: string, sala: string) {
     return () => document.removeEventListener("visibilitychange", aoVoltar);
   }, [atualizarTitulo]);
 
-  const aoChegar = useCallback((novas: Mensagem[]) => {
+  const aoChegar = useCallback((novas: Mensagem[], sala: string) => {
     if (!document.hidden) return;
     const deOutros = novas.filter((m) => m.de !== eu);
     if (!deOutros.length) return;
@@ -39,7 +39,7 @@ export function useAvisos(eu: string, sala: string) {
       });
       n.onclick = () => { window.focus(); n.close(); };
     }
-  }, [eu, sala, ativas, atualizarTitulo]);
+  }, [eu, ativas, atualizarTitulo]);
 
   const alternar = useCallback(async () => {
     if (!suportado) return;

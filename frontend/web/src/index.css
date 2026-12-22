@@ -126,8 +126,6 @@
 }
 
 /* Conteúdo Markdown das mensagens */
-.texto > :first-child { margin-top: 0; }
-.texto > :last-child { margin-bottom: 0; }
 .texto :is(p, ul, ol, pre, table, blockquote, .katex-display) { margin: 8px 0; }
 .texto :is(h1, h2, h3, h4) { font-size: 14.5px; font-weight: 600; margin: 14px 0 6px; }
 .texto h1 { font-size: 16px; }
@@ -141,10 +139,14 @@
 .texto hr { border-top: 1px solid var(--borda); margin: 12px 0; }
 .texto code { font: 12.5px var(--font-mono); background: var(--codigo); padding: 1px 5px; border-radius: 4px; }
 .texto pre { background: var(--codigo); border: 1px solid var(--borda); border-radius: 8px; padding: 10px 12px 14px; overflow-x: auto; scrollbar-width: thin; }
-.texto pre code, .texto pre code.hljs { background: none; padding: 0; line-height: 1.55; }
+.texto pre code, .texto.texto pre code.hljs { background: none; padding: 0; line-height: 1.55; }
 .texto table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }
 .texto :is(th, td) { border: 1px solid var(--borda); padding: 5px 10px; text-align: left; }
 .texto th { background: var(--codigo); font-weight: 600; }
+/* Depois das margens e com a classe repetida: o `:is` acima vale por uma classe e ganharia. */
+.texto.texto > :first-child { margin-top: 0; }
+.texto.texto > :last-child { margin-bottom: 0; }
+.texto-evento strong { color: var(--texto); }
 .texto .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
 
 /* --- Acessibilidade (WCAG 2.2 AA) ---------------------------------------- */

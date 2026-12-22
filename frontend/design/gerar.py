@@ -24,11 +24,15 @@ def css() -> str:
     def bloco(tema: dict, recuo: str) -> str:
         return "\n".join(f"{recuo}--{k}: {v};" for k, v in tema.items())
 
-    claro, escuro = T["cor"]["claro"], T["cor"]["escuro"]
+    # Cor de pessoa e o texto em cima dela também mudam com o tema (AA nos dois).
+    def agentes(chave: str, texto: str) -> dict:
+        return {**{f"agente-{i}": c for i, c in enumerate(T["cor"][chave])}, "agente-texto": texto}
+
+    claro = {**T["cor"]["claro"], **agentes("agentes", "#FFFFFF")}
+    escuro = {**T["cor"]["escuro"], **agentes("agentes-escuro", T["cor"]["escuro"]["fundo"])}
     linhas = [f"/* {AVISO} */", "", ":root {", bloco(claro, "  ")]
     linhas += [f"  --raio-{k}: {v}px;" for k, v in T["raio"].items()]
     linhas += [f"  --espaco-{k}: {v}px;" for k, v in T["espaco"].items()]
-    linhas += [f"  --agente-{i}: {c};" for i, c in enumerate(T["cor"]["agentes"])]
     linhas += [f"  --alvo-toque: {T['alvo-toque']}px;"]
     linhas += [f"  --mov-{k}: {v}{'ms' if isinstance(v, int) else ''};" for k, v in T["movimento"].items()]
     for k, e in T["tipo"]["escala"].items():
@@ -57,6 +61,7 @@ def kotlin() -> str:
     l += objeto_cores("Claro", T["cor"]["claro"])
     l += objeto_cores("Escuro", T["cor"]["escuro"])
     l.append(f"    val agentes = listOf({', '.join(cor(c) for c in T['cor']['agentes'])})")
+    l.append(f"    val agentesEscuro = listOf({', '.join(cor(c) for c in T['cor']['agentes-escuro'])})")
     l.append("    object Raio {")
     l += [f"        val {camel(k) if not k[0].isdigit() else 'r' + k} = {v}.dp" for k, v in T["raio"].items()]
     l.append("    }")

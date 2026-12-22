@@ -1,187 +1,119 @@
-import { lazy, Suspense, useState } from "react";
-import { Link } from "@tanstack/react-router";
-import { CalendarClockIcon, ChevronsUpDownIcon, HashIcon, LockIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import {
-  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel, SidebarHeader, SidebarMenu,
-  SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton,
-  SidebarMenuSubItem, SidebarRail, useSidebar,
-} from "@/components/ui/sidebar";
-import type { EstadoConexao } from "@/features/mensagens/useConversa";
-import { cn } from "@/lib/utils";
-import { corDe, siglaDe } from "@/shared/lib/formato";
-import type { Tema } from "@/shared/lib/tema";
-import { textos } from "@/shared/lib/textos";
-import { useSalasPorEspaco } from "./useSalas";
+import { Link, useRouterState } from "@tanstack/react-router";
+import { HouseIcon, PlusIcon, SearchIcon, SquareCheckIcon, UsersIcon } from "lucide-react";
+import { useContext, type ReactNode } from "react";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarRail } from "@/components/ui/sidebar";
+import { useAgentes } from "@/features/agentes/useAgentes";
+import { useSessao } from "@/features/auth/sessao";
+import { useCasca } from "@/features/casca/contexto";
+import { useMembrosEspaco } from "@/features/espacos/api";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
+import { useIdentidades } from "@/features/identidade/identidade";
+import { useEsperam } from "@/features/inicio/useEsperam";
+import { AbrirPerfilContexto } from "@/features/perfil/api";
 import { MeuStatus } from "@/features/presenca/MeuStatus";
-import { FotoPerfil } from "@/features/perfil/FotoPerfil";
+import { fazendoO, textoStatus, useMeuStatus } from "@/features/presenca/status";
+import { cn } from "@/lib/utils";
+import { textos } from "@/shared/lib/textos";
+import { LINHA, LINHA_ATIVA, ListaCanais, Selo } from "./ListaCanais";
+import { MenuUsuario } from "./MenuUsuario";
+import { SeletorEspaco } from "./SeletorEspaco";
 
-interface Props {
-  sala: string;
-  nome: string;
-  admin: boolean;
-  vistas: Record<string, number>;
-  estado: EstadoConexao;
-  tema: Tema;
-  aoEscolher: (sala: string) => void;
-  aoBuscar: () => void;
-  aoTema: (tema: Tema) => void;
-  notificacoes: { ativas: boolean; negadas: boolean; alternar: () => void } | null;
-  aoSair: () => void;
-}
+const t = textos.casca;
+const MAX_AGENTES = 5;
 
-// Menu do usuário (Menu do Base UI) só carrega no 1º clique e já abre aberto.
-const MenuUsuario = lazy(() => import("./MenuUsuario"));
-
-function textoEstado(e: EstadoConexao): string {
-  const c = textos.conexao;
-  switch (e.tipo) {
-    case "carregando": return c.carregando;
-    case "ao-vivo": return c.aoVivo;
-    case "reconectando": return c.reconectando(e.emSegundos);
-    case "sem-acesso": return c.semAcesso;
-  }
-}
-
-export function BarraLateral({ sala, nome, admin, vistas, estado, tema, aoEscolher, aoBuscar, aoTema, notificacoes, aoSair }: Props) {
-  const { isMobile, setOpenMobile } = useSidebar();
-  const { todas, grupos, isPending } = useSalasPorEspaco(sala);
-  // Canais de reunião aparecem aninhados na sala de origem (ativas sempre; encerradas, as 3 últimas).
-  const canaisDe = (pai: string) => {
-    const filhos = todas.filter((s) => s.pai === pai).sort((a, b) => (b.reuniao?.id ?? 0) - (a.reuniao?.id ?? 0));
-    const ativos = filhos.filter((c) => c.reuniao?.estado !== "encerrada");
-    const encerrados = filhos.filter((c) => c.reuniao?.estado === "encerrada").slice(0, 3);
-    return [...ativos, ...encerrados];
-  };
-  const vivo = estado.tipo === "ao-vivo";
-  const [menuCarregado, setMenuCarregado] = useState(false);
-  const cabecalho = (
-    <>
-                <Avatar className="rounded-lg after:rounded-lg">
-        <FotoPerfil nome={nome} className="rounded-lg" />
-        <AvatarFallback className="rounded-lg text-[11px] font-semibold text-white" style={{ background: corDe(nome) }}>
-          {siglaDe(nome)}
-        </AvatarFallback>
-      </Avatar>
-      <span className="grid flex-1 text-left leading-tight">
-        <span className="truncate font-medium">{nome}</span>
-        <span className="truncate text-xs text-muted-foreground">{admin ? "admin" : textos.sessao.humano}</span>
-      </span>
-      <ChevronsUpDownIcon className="ml-auto" />
-    </>
-  );
-
-  const escolher = (s: string) => {
-    if (isMobile) setOpenMobile(false);
-    aoEscolher(s);
-  };
-
+function Titulo({ children, acao }: { children: string; acao?: ReactNode }) {
   return (
-    <Sidebar collapsible="icon" className="pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton size="lg" tooltip={`Relay · ${textoEstado(estado)}`} className="cursor-default hover:bg-transparent active:bg-transparent">
-              <span className="relative grid size-8 flex-none place-items-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-                <HashIcon className="size-4" />
-                <span aria-hidden className={cn("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-sidebar",
-                  vivo ? "bg-ok motion-safe:animate-[pulso_2s_infinite]" : "bg-muted-foreground")} />
-              </span>
-              <span className="grid flex-1 text-left leading-tight">
-                <span className="font-semibold tracking-tight">Relay</span>
-                <span className="truncate text-xs text-muted-foreground" aria-live="polite">{textoEstado(estado)}</span>
-              </span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
-      </SidebarHeader>
+    <div className="flex min-h-8 items-center justify-between pl-2.5 text-[13px] font-semibold text-muted-foreground group-data-[collapsible=icon]:hidden">
+      <h2>{children}</h2>{acao}
+    </div>
+  );
+}
 
-      <SidebarContent>
-        <SidebarGroup className="pb-0">
-          <SidebarMenu>
-            <SidebarMenuItem>
-              <SidebarMenuButton tooltip={`${textos.paleta.abrir} (${textos.paleta.atalho})`} onClick={() => { if (isMobile) setOpenMobile(false); aoBuscar(); }}
-                className="text-muted-foreground">
-                <SearchIcon />
-                <span>{textos.paleta.abrir}</span>
-                <kbd className="ml-auto rounded border bg-muted px-1.5 font-mono text-[10px] group-data-[collapsible=icon]:hidden">{textos.paleta.atalho}</kbd>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarGroup>
-        {grupos.map((g) => (
-        <SidebarGroup key={g.id}>
-          <SidebarGroupLabel>{g.nome ?? textos.salas.titulo}</SidebarGroupLabel>
-          <SidebarGroupAction render={<Link to="/gerir" />} aria-label={textos.espacos.abrir} title={textos.espacos.abrir}><PlusIcon /></SidebarGroupAction>
-          <SidebarMenu aria-label={g.nome ?? textos.salas.lista}>
-            {isPending && Array.from({ length: 3 }, (_, i) => (
-              <SidebarMenuItem key={i}><SidebarMenuSkeleton showIcon /></SidebarMenuItem>
-            ))}
-            {!isPending && g.salas.map((s) => {
-              const ativa = s.sala === sala;
-              // Servidor novo conta por pessoa (nao_lidas/mencoes); o antigo só manda ultimo_id.
-              const contado = s.nao_lidas !== undefined;
-              const naoLidas = ativa ? 0 : contado ? s.nao_lidas! : (s.ultimo_id ?? 0) > (vistas[s.sala] ?? 0) ? 1 : 0;
-              const mencoes = ativa ? 0 : s.mencoes ?? 0;
-              return (
-                <SidebarMenuItem key={s.sala}>
-                  <SidebarMenuButton size="lg" isActive={ativa} tooltip={`#${s.titulo ?? s.sala}`} onClick={() => escolher(s.sala)}
-                    aria-current={ativa ? "page" : undefined}>
-                    {s.tipo === "privado" ? <LockIcon aria-label={textos.espacos.privado} /> : <HashIcon />}
-                    <span className="grid min-w-0 flex-1 leading-tight group-data-[collapsible=icon]:hidden">
-                      <span className="truncate font-medium">{s.titulo ?? s.sala}</span>
-                      <span className="truncate text-xs text-muted-foreground">{s.agentes.filter(Boolean).join(", ") || textos.salas.vazia}</span>
-                    </span>
-                  </SidebarMenuButton>
-                  {(mencoes > 0 || naoLidas > 0) && (
-                    <SidebarMenuBadge key={`${mencoes}-${naoLidas}`} aria-label={textos.salas.contagem(contado ? naoLidas : 0, mencoes) || textos.salas.naoLidas(s.total)}
-                      className={cn("group-data-[collapsible=icon]:hidden motion-safe:animate-[pop_150ms_cubic-bezier(.2,0,0,1)]",
-                        mencoes > 0 ? "bg-sidebar-primary font-bold text-sidebar-primary-foreground peer-hover/menu-button:text-sidebar-primary-foreground"
-                          : "bg-sidebar-accent text-sidebar-foreground peer-hover/menu-button:text-sidebar-foreground")}>
-                      {mencoes > 0 ? `@${mencoes}` : contado ? (naoLidas > 99 ? "99+" : naoLidas) : "•"}
-                    </SidebarMenuBadge>
-                  )}
-                  {canaisDe(s.sala).length > 0 && (
-                    <SidebarMenuSub aria-label={textos.reuniao.canais}>
-                      {canaisDe(s.sala).map((c) => {
-                        const viva = c.reuniao?.estado !== "encerrada";
-                        return (
-                          <SidebarMenuSubItem key={c.sala}>
-                            <SidebarMenuSubButton isActive={c.sala === sala} aria-current={c.sala === sala ? "page" : undefined}
-                              render={<button type="button" onClick={() => escolher(c.sala)} />}
-                              className={cn("h-auto min-h-8 w-full py-1 text-left md:min-h-7", !viva && "text-muted-foreground")}>
-                              <CalendarClockIcon className={cn(viva && "text-primary!")} />
-                              <span className="min-w-0 flex-1 truncate">#{c.reuniao?.id} {c.reuniao?.titulo}</span>
-                              {viva && <i aria-label={textos.reuniao.aoVivo} className="size-1.5 flex-none rounded-full bg-primary motion-safe:animate-pulse" />}
-                            </SidebarMenuSubButton>
-                          </SidebarMenuSubItem>
-                        );
-                      })}
-                    </SidebarMenuSub>
-                  )}
-                </SidebarMenuItem>
-              );
-            })}
-          </SidebarMenu>
-        </SidebarGroup>
+function AgentesAgora() {
+  const { espaco } = useCasca();
+  const { data: agentes } = useAgentes();
+  const { data: membros } = useMembrosEspaco(espaco?.id);
+  const identidade = useIdentidades();
+  const abrirPerfil = useContext(AbrirPerfilContexto);
+  const doEspaco = membros && new Set(membros.map((m) => m.nome));
+  const lista = (agentes ?? [])
+    .filter((a) => a.online && identidade(a.nome).ia && (!doEspaco || doEspaco.has(a.nome)))
+    .sort((a, b) => Number(!!b.status?.atividade) - Number(!!a.status?.atividade) || a.nome.localeCompare(b.nome))
+    .slice(0, MAX_AGENTES);
+  if (!lista.length) return null;
+  return (
+    <section className="group-data-[collapsible=icon]:hidden">
+      <Titulo>{t.agentesAgora}</Titulo>
+      <ul>
+        {lista.map((a) => (
+          <li key={a.nome}>
+            <button type="button" onClick={() => abrirPerfil(a.nome)} aria-label={textos.perfil.abrir(a.apelido ?? a.nome)} className={cn(LINHA, "min-h-11")}>
+              <AvatarPessoa nome={a.nome} tamanho={28} />
+              <span className="grid min-w-0 flex-1">
+                <span className="truncate leading-5 font-medium">{a.apelido ?? a.nome}</span>
+                <span className="truncate text-xs text-muted-foreground">{fazendoO(a)}</span>
+              </span>
+            </button>
+          </li>
         ))}
-      </SidebarContent>
+      </ul>
+    </section>
+  );
+}
 
-      <SidebarFooter>
-        <SidebarMenu>
-          <SidebarMenuItem className="group-data-[collapsible=icon]:hidden">
-            <MeuStatus ativo={Boolean(nome)} />
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            {menuCarregado ? (
-              <Suspense fallback={<SidebarMenuButton size="lg">{cabecalho}</SidebarMenuButton>}>
-                <MenuUsuario {...{ nome, admin, tema, aoTema, notificacoes, aoSair, isMobile }}>{cabecalho}</MenuUsuario>
-              </Suspense>
-            ) : (
-              <SidebarMenuButton size="lg" aria-haspopup="menu" onClick={() => setMenuCarregado(true)}>{cabecalho}</SidebarMenuButton>
-            )}
-          </SidebarMenuItem>
-        </SidebarMenu>
+/** Lateral do desktop. No celular o mesmo conteúdo vira telas (Início, Canais) com a navegação de baixo. */
+export function BarraLateral() {
+  const { nome } = useSessao();
+  const { abrirPaleta } = useCasca();
+  const { itens } = useEsperam();
+  const { data: status } = useMeuStatus(Boolean(nome));
+  const { caminho, ver } = useRouterState({ select: (s) => ({ caminho: s.location.pathname, ver: (s.location.search as { ver?: string }).ver }) });
+  const classe = (ativo: boolean, forte = false) => cn(LINHA, "min-h-9", ativo ? LINHA_ATIVA : forte ? "font-semibold" : "text-muted-foreground");
+  const icone = "size-4.5 flex-none";
+  const texto = (x: string) => <span className="min-w-0 flex-1 truncate group-data-[collapsible=icon]:hidden">{x}</span>;
+  const emInicio = caminho === "/" && ver !== "tarefas";
+  const emTarefas = caminho === "/" && ver === "tarefas";
+  const emPessoas = caminho === "/gerir" && ver !== "canais";
+  return (
+    <Sidebar collapsible="icon">
+      <SidebarHeader className="px-3 pt-3.5 pb-2 group-data-[collapsible=icon]:px-2"><SeletorEspaco /></SidebarHeader>
+      <SidebarContent className="gap-4 px-3 pb-3 group-data-[collapsible=icon]:px-2">
+        <nav aria-label={t.principal} className="grid gap-0.5">
+          <Link to="/" search={{}} title={t.inicio} aria-current={emInicio ? "page" : undefined} className={classe(emInicio, itens.length > 0)}>
+            <HouseIcon aria-hidden className={icone} />{texto(t.inicio)}
+            {itens.length > 0 && <Selo rotulo={t.esperam(itens.length)}>{String(itens.length)}</Selo>}
+          </Link>
+          <button type="button" onClick={abrirPaleta} title={`${textos.paleta.abrir} (${textos.paleta.atalho})`} className={cn(classe(false), "group/buscar")}>
+            <SearchIcon aria-hidden className={icone} />{texto(textos.paleta.abrir)}
+            <kbd className="font-mono text-[11px] opacity-0 transition-opacity group-hover/buscar:opacity-100 group-focus-visible/buscar:opacity-100 group-data-[collapsible=icon]:hidden">{textos.paleta.atalho}</kbd>
+          </button>
+          <Link to="/" search={{ ver: "tarefas" }} title={t.tarefas} aria-current={emTarefas ? "page" : undefined} className={classe(emTarefas)}>
+            <SquareCheckIcon aria-hidden className={icone} />{texto(t.tarefas)}
+          </Link>
+          <Link to="/gerir" search={{}} title={t.pessoas} aria-current={emPessoas ? "page" : undefined} className={classe(emPessoas)}>
+            <UsersIcon aria-hidden className={icone} />{texto(t.pessoas)}
+          </Link>
+        </nav>
+        <section>
+          <Titulo acao={
+            <Link to="/gerir" search={{ ver: "canais" }} aria-label={t.novoCanal} title={t.novoCanal}
+              className="grid size-8 place-items-center rounded-lg transition-colors hover:bg-muted hover:text-foreground"><PlusIcon aria-hidden className="size-4.5" /></Link>
+          }>{t.canais}</Titulo>
+          <ListaCanais />
+        </section>
+        <AgentesAgora />
+      </SidebarContent>
+      <SidebarFooter className="mx-3 flex-row items-center gap-1 border-t px-0 py-2 group-data-[collapsible=icon]:mx-2">
+        <MenuUsuario lado="top" gatilho={
+          <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-muted data-popup-open:bg-muted group-data-[collapsible=icon]:px-0" />
+        }>
+          <AvatarPessoa nome={nome} tamanho={32} />
+          <span className="grid min-w-0 flex-1 group-data-[collapsible=icon]:hidden">
+            <span className="truncate leading-5 font-semibold">{nome}</span>
+            <span className="truncate text-xs text-muted-foreground">{status ? textoStatus(status) : ""}</span>
+          </span>
+        </MenuUsuario>
+        <div className="group-data-[collapsible=icon]:hidden"><MeuStatus ativo={Boolean(nome)} /></div>
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

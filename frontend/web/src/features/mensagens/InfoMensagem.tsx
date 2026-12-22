@@ -1,10 +1,8 @@
 import { CheckCheckIcon, ClockIcon } from "lucide-react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import { FotoPerfil } from "@/features/perfil/FotoPerfil";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import type { Mensagem } from "@/shared/api/tipos";
-import { cn } from "@/lib/utils";
-import { corDe, ehIa, horaDe, instanteDe, siglaDe } from "@/shared/lib/formato";
+import { horaDe, instanteDe } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
 
 const t = textos.conversa;
@@ -12,12 +10,7 @@ const t = textos.conversa;
 function Pessoa({ nome, apelido }: { nome: string; apelido?: string }) {
   return (
     <li className="flex items-center gap-3 py-1.5">
-      <Avatar aria-hidden className={cn("size-9", !ehIa(nome) && "rounded-lg after:rounded-lg")}>
-        <FotoPerfil nome={nome} className={cn(!ehIa(nome) && "rounded-lg")} />
-        <AvatarFallback className={cn("text-xs font-semibold text-white", !ehIa(nome) && "rounded-lg")} style={{ background: corDe(nome) }}>
-          {siglaDe(nome)}
-        </AvatarFallback>
-      </Avatar>
+      <AvatarPessoa nome={nome} />
       <span className="min-w-0 flex-1 truncate text-sm">{apelido ?? nome}</span>
     </li>
   );
@@ -39,7 +32,7 @@ export function InfoMensagem({ m, leituras, apelidos, fechar }: {
         </SheetHeader>
         {m && (
           <div className="grid gap-6 p-4">
-            <figure className="ml-auto max-w-[90%] rounded-xl rounded-tr-sm bg-acento-fundo px-3 py-2 text-sm">
+            <figure className="rounded-lg border bg-superficie px-3 py-2 text-sm">
               <p className="line-clamp-6 whitespace-pre-wrap break-words">{m.texto || "📎"}</p>
               <figcaption className="mt-1 text-right text-[11px] text-muted-foreground tabular-nums">{horaDe(instanteDe(m))}</figcaption>
             </figure>

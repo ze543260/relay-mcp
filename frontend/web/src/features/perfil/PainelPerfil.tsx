@@ -4,17 +4,18 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
+import { useIdentidade } from "@/features/identidade/identidade";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { corDe, ehIa, horaDe, siglaDe } from "@/shared/lib/formato";
+import { horaDe } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
 import { useEditarPerfil, useGrafo, usePerfil, type Perfil, type Persona } from "./api";
-import { FotoPerfil, urlFoto } from "@/features/perfil/FotoPerfil";
+import { urlFoto } from "@/features/perfil/FotoPerfil";
 import type { Fato } from "@/features/memoria/api";
 import { Pilha, usePilha } from "./Pilha";
 
@@ -182,7 +183,6 @@ function Acesso({ perfil, admin }: { perfil: Perfil; admin: boolean }) {
 function FotoEditavel({ perfil: p, ia }: { perfil: Perfil; ia: boolean }) {
   const { foto } = useEditarPerfil(p.nome);
   const entrada = useRef<HTMLInputElement>(null);
-  const forma = ia ? "rounded-full" : "rounded-[28px]";
   const remover = p.foto && p.pode_editar ? (
     <button type="button" onClick={() => foto.mutate(null)} disabled={foto.isPending}
       className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">{t.removerFoto}</button>
@@ -190,14 +190,9 @@ function FotoEditavel({ perfil: p, ia }: { perfil: Perfil; ia: boolean }) {
   return (
     <div className="grid justify-items-center gap-1.5">
       <div className="relative">
-        <Avatar aria-hidden className={cn("size-28 shadow-lg ring-4 ring-background", forma, ia ? "after:rounded-full" : "after:rounded-[28px]")}>
-          <FotoPerfil nome={p.nome} className={forma} />
-          <AvatarFallback className={cn("text-3xl font-semibold text-white", forma)} style={{ background: corDe(p.nome) }}>
-            {siglaDe(p.nome)}
-          </AvatarFallback>
-        </Avatar>
+        <AvatarPessoa nome={p.nome} tamanho={112} className="shadow-lg ring-4 ring-background" />
         <span aria-hidden className={cn("absolute right-1.5 bottom-1.5 size-4 rounded-full ring-3 ring-background",
-          p.online ? "bg-emerald-500" : "bg-muted-foreground/50", !ia && "right-0 bottom-0")} />
+          p.online ? "bg-ok" : "bg-muted-foreground/50", !ia && "right-0 bottom-0")} />
         {p.pode_trocar_foto && (
           <>
             <Button type="button" size="icon" variant="secondary" onClick={() => entrada.current?.click()} disabled={foto.isPending}
@@ -218,7 +213,7 @@ function FotoEditavel({ perfil: p, ia }: { perfil: Perfil; ia: boolean }) {
 /** Perfil de um participante: identidade, ficha de persona, trabalho, memória e (pro dono) acesso. */
 export default function PainelPerfil({ nome, sala, admin, fechar }: { nome: string | null; sala: string; admin: boolean; fechar: () => void }) {
   const { data: p, isPending, isError } = usePerfil(nome);
-  const ia = nome ? ehIa(nome) : false;
+  const { ia, cor } = useIdentidade(nome ?? "");
   const { data: pilha } = usePilha(nome);
   return (
     <Sheet open={nome !== null} onOpenChange={(aberto) => { if (!aberto) fechar(); }}>
@@ -230,7 +225,7 @@ export default function PainelPerfil({ nome, sala, admin, fechar }: { nome: stri
               {/* Capa: a própria foto, desfocada, tingindo o topo. */}
               {p.foto ? <img aria-hidden src={urlFoto(p.nome, p.foto)} alt=""
                 className="absolute inset-x-0 top-0 -z-10 h-24 w-full scale-125 object-cover opacity-50 blur-2xl" />
-                : <div aria-hidden className="absolute inset-x-0 top-0 -z-10 h-24 opacity-30" style={{ background: corDe(p.nome) }} />}
+                : <div aria-hidden className="absolute inset-x-0 top-0 -z-10 h-24 opacity-30" style={{ background: cor }} />}
               <div aria-hidden className="absolute inset-x-0 top-0 -z-10 h-24 bg-linear-to-b from-transparent to-background" />
               <FotoEditavel perfil={p} ia={ia} />
               <div className="grid min-w-0 justify-items-center gap-1">

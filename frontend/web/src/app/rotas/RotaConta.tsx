@@ -12,7 +12,6 @@ import { useSessao } from "@/features/auth/sessao";
 import { CAMPO, ErroGeral, TelaFora } from "@/features/auth/TelaFora";
 import { ehAbort, ErroApi } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
-import { ler } from "@/shared/lib/armazenamento";
 import { textos } from "@/shared/lib/textos";
 
 const tc = textos.conta;
@@ -21,7 +20,7 @@ const linkVencido = (e: unknown) => e instanceof ErroApi && e.codigo === "link_i
 
 function useIrParaSala() {
   const navegar = useNavigate();
-  return () => void navegar({ to: "/s/$sala", params: { sala: ler("relay-sala") ?? "geral" }, replace: true });
+  return () => void navegar({ to: "/", replace: true });
 }
 
 function LinkSemValidade({ mensagem }: { mensagem?: string }) {

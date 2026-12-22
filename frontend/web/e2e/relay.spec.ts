@@ -9,12 +9,17 @@ async function postar(request: APIRequestContext, sala: string, de: string, text
   expect(r.ok()).toBeTruthy();
 }
 
+async function preencherToken(page: Page, nome: string, token: string) {
+  await page.getByRole("button", { name: "Entrar com token" }).click();
+  await page.getByLabel("Seu nome").fill(nome);
+  await page.getByLabel("Token", { exact: true }).fill(token);
+  await page.getByRole("button", { name: "Entrar", exact: true }).click();
+}
+
 async function entrar(page: Page, sala: string, nome = "jose") {
   await page.goto(`/s/${sala}`);
   await expect(page).toHaveURL(/\/entrar\?volta=/);
-  await page.getByLabel("Seu nome").fill(nome);
-  await page.getByLabel("Token").fill(TOKEN_E2E);
-  await page.getByRole("button", { name: "Entrar" }).click();
+  await preencherToken(page, nome, TOKEN_E2E);
   await expect(page).toHaveURL(new RegExp(`/s/${sala}$`));
   await expect(page.getByText("ao vivo").first()).toBeAttached();
 }
@@ -24,9 +29,7 @@ const salaUnica = (t: { title: string }, projeto: string) =>
 
 test("token errado mostra erro e não entra", async ({ page }) => {
   await page.goto("/entrar");
-  await page.getByLabel("Seu nome").fill("jose");
-  await page.getByLabel("Token").fill("errado");
-  await page.getByRole("button", { name: "Entrar" }).click();
+  await preencherToken(page, "jose", "errado");
   await expect(page.getByRole("alert")).toHaveText("Token inválido.");
   await expect(page).toHaveURL(/\/entrar/);
 });
@@ -65,16 +68,16 @@ test("F5 numa rota do app mantém a sala", async ({ page }, info) => {
   const sala = salaUnica(info, info.project.name);
   await entrar(page, sala);
   await page.reload();
-  await expect(page.getByRole("heading", { name: `#${sala}` })).toBeVisible();
+  await expect(page.getByRole("heading", { name: sala, level: 1 })).toBeVisible();
 });
 
-test("lateral de salas abre no celular e troca de sala", async ({ page, request }, info) => {
+test("voltar leva aos canais no celular e troca de canal", async ({ page, request }, info) => {
   test.skip(info.project.name !== "celular", "só no celular");
   const sala = salaUnica(info, info.project.name);
   await postar(request, `${sala}-b`, "julio", "na outra sala");
   await entrar(page, sala);
-  await page.getByRole("button", { name: "Abrir salas" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: new RegExp(`#${sala}-b`) }).click();
+  await page.getByRole("button", { name: "Voltar aos canais" }).click();
+  await page.getByRole("link", { name: new RegExp(`${sala}-b`) }).click();
   await expect(page).toHaveURL(new RegExp(`/s/${sala}-b$`));
   await expect(page.getByText("na outra sala")).toBeVisible();
 });

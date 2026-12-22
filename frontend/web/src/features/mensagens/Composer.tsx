@@ -1,16 +1,15 @@
-import { CornerUpLeftIcon, FileIcon, PaperclipIcon, SendHorizontalIcon, UploadIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CornerUpLeftIcon, FileIcon, PaperclipIcon, UploadIcon, XIcon } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { gravar, ler } from "@/shared/lib/armazenamento";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { ehImagem, subirArquivo, tamanhoLegivel } from "@/shared/api/arquivos";
 import { traduzirErro } from "@/shared/api/erros";
 import type { Anexo, Mensagem } from "@/shared/api/tipos";
-import { corDe, ehIa, resumo, siglaDe } from "@/shared/lib/formato";
+import { resumo } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
-import { FotoPerfil } from "@/features/perfil/FotoPerfil";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 
 export interface Candidato {
   nome: string;
@@ -198,7 +197,7 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
 
   const podeEnviar = (texto.trim().length > 0 || prontos.length > 0) && !subindo;
   return (
-    <div className="relative border-t">
+    <div className="relative">
       {arrastando && (
         <div aria-hidden className="pointer-events-none fixed inset-0 z-40 grid place-items-center bg-background/70 backdrop-blur-sm">
           <div className="grid place-items-center gap-2 rounded-2xl border-2 border-dashed border-primary bg-card px-10 py-8 text-sm font-medium">
@@ -237,12 +236,7 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
             <li key={c.nome} id={`${idLista}-${i}`} role="option" aria-selected={i === ativo}
               onMouseDown={(e) => { e.preventDefault(); escolher(c); }} onMouseEnter={() => setIndice(i)}
               className={cn("flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 md:min-h-9", i === ativo && "bg-accent")}>
-              <Avatar aria-hidden className={cn("size-6", !ehIa(c.nome) && "rounded-md after:rounded-md")}>
-                <FotoPerfil nome={c.nome} className={cn(!ehIa(c.nome) && "rounded-md")} />
-                <AvatarFallback className={cn("text-[9.5px] font-semibold text-white", !ehIa(c.nome) && "rounded-md")} style={{ background: corDe(c.nome) }}>
-                  {siglaDe(c.nome)}
-                </AvatarFallback>
-              </Avatar>
+              <AvatarPessoa nome={c.nome} tamanho={24} />
               <span className="min-w-0 flex-1 truncate text-sm">
                 {c.apelido ? <>{c.apelido} <span className="font-mono text-xs text-muted-foreground">{c.nome}</span></> : c.nome}
               </span>
@@ -260,15 +254,15 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
           <Button type="button" variant="ghost" size="icon-xs" aria-label={t.cancelarResposta} onClick={aoCancelarResposta}><XIcon /></Button>
         </div>
       )}
-      <form onSubmit={enviar}
-        className="flex items-end gap-2 px-3 pt-2 pb-[calc(.5rem+env(safe-area-inset-bottom))] md:px-6 md:py-3">
+      <form onSubmit={enviar} className="px-3 pt-1 pb-[calc(.75rem+env(safe-area-inset-bottom))] md:px-6 md:pb-4.5">
+        <div className="flex items-end gap-1 rounded-xl border border-input bg-card p-1 transition-[border-color,box-shadow] duration-[var(--mov-rapido)] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25">
         <input ref={seletor} type="file" multiple hidden onChange={(e) => { adicionar(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <Button type="button" variant="ghost" size="icon" aria-label={t.anexar} title={t.anexar} disabled={itens.length >= MAX_ANEXOS}
-          onClick={() => seletor.current?.click()} className="size-11 flex-none rounded-full text-muted-foreground md:size-10">
+          onClick={() => seletor.current?.click()} className="size-11 flex-none text-muted-foreground md:size-10">
           <PaperclipIcon className="size-5" />
         </Button>
         <label htmlFor="entrada" className="sr-only">{t.rotulo}</label>
-        <Textarea id="entrada" ref={ref} rows={1} value={texto} placeholder={rotuloSala ? t.placeholderReuniao(nome, rotuloSala) : t.placeholder(nome, titulo ?? sala)}
+        <Textarea id="entrada" ref={ref} rows={1} value={texto} placeholder={rotuloSala ? t.placeholderReuniao(rotuloSala) : t.placeholder(titulo ?? sala)}
           role="combobox" aria-expanded={aberta} aria-controls={aberta ? idLista : undefined} aria-autocomplete="list"
           aria-activedescendant={aberta ? `${idLista}-${ativo}` : undefined}
           onChange={(e) => atualizar(e.target.value, e.target.selectionStart)}
@@ -279,12 +273,11 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
             if (arquivos.length) { e.preventDefault(); adicionar(arquivos); }
           }}
           onKeyDown={aoTeclar}
-          className="max-h-45 min-h-11 flex-1 resize-none rounded-[20px] bg-card px-3.5 py-2.5 text-base md:min-h-10 md:rounded-lg md:text-sm" />
-        <Button type="submit" disabled={!podeEnviar} aria-label={t.enviar}
-          className="size-11 flex-none rounded-full md:h-10 md:w-auto md:rounded-lg md:px-4">
-          <span className="hidden md:inline">{t.enviar}</span>
-          <SendHorizontalIcon className="size-4.5 md:hidden" aria-hidden />
+          className="max-h-45 min-h-11 flex-1 resize-none border-0 bg-transparent px-1.5 py-2.5 text-base shadow-none focus-visible:border-0 focus-visible:ring-0 md:min-h-10 md:text-sm dark:bg-transparent" />
+        <Button type="submit" size="icon" disabled={!podeEnviar} aria-label={t.enviar} title={t.enviar} className="size-11 flex-none md:size-10">
+          <ArrowUpIcon className="size-5" aria-hidden />
         </Button>
+        </div>
       </form>
     </div>
   );

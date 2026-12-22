@@ -25,7 +25,6 @@ import { cn } from "@/lib/utils";
 import { traduzirErro } from "@/shared/api/erros";
 import type { AgenteCriado } from "@/shared/api/tipos";
 import { corDe, horaDe, normalizarNome } from "@/shared/lib/formato";
-import { ler } from "@/shared/lib/armazenamento";
 import { textos } from "@/shared/lib/textos";
 
 const t = textos.config;
@@ -83,7 +82,7 @@ export function RotaConfig() {
       <div className="mx-auto grid max-w-3xl gap-6 px-4 pt-[calc(1.5rem+env(safe-area-inset-top))] pb-10 md:px-6">
         <header className="flex items-center gap-3">
           <Button variant="ghost" size="icon" aria-label={t.voltar}
-            render={<Link to="/s/$sala" params={{ sala: ler("relay-sala") ?? "geral" }} />}>
+            nativeButton={false} render={<Link to="/" />}>
             <ArrowLeftIcon />
           </Button>
           <div>

@@ -36,6 +36,9 @@ export interface Canal {
 export interface Membro<P> {
   nome: string;
   papel: P;
+  /** Só na lista do espaço, e só em servidor novo. */
+  tipo?: "ia" | "humano" | null;
+  dono?: string | null;
 }
 
 export interface MeuAgente {
@@ -79,17 +82,20 @@ export function useCanais(ativo = true) {
   });
 }
 
-export function useMembrosEspaco(espaco: string) {
+export function useMembrosEspaco(espaco: string | undefined) {
   return useQuery({
     queryKey: ["espaco-membros", espaco],
-    queryFn: ({ signal }) => api<Membro<PapelEspaco>[]>(`/espacos/${e(espaco)}/membros`, { sinal: signal }),
+    queryFn: ({ signal }) => api<Membro<PapelEspaco>[]>(`/espacos/${e(espaco ?? "")}/membros`, { sinal: signal }),
+    enabled: espaco !== undefined,
+    staleTime: 60_000,
   });
 }
 
-export function useMembrosCanal(canal: string) {
+export function useMembrosCanal(canal: string | undefined) {
   return useQuery({
     queryKey: ["canal-membros", canal],
-    queryFn: ({ signal }) => api<Membro<PapelCanal>[]>(`/canais/${e(canal)}/membros`, { sinal: signal }),
+    queryFn: ({ signal }) => api<Membro<PapelCanal>[]>(`/canais/${e(canal ?? "")}/membros`, { sinal: signal }),
+    enabled: canal !== undefined,
   });
 }
 

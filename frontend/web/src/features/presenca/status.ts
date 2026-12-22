@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { api } from "@/shared/api/cliente";
-import type { EstadoStatus, ModoStatus, StatusPessoa } from "@/shared/api/tipos";
+import { textos } from "@/shared/lib/textos";
+import type { Agente, EstadoStatus, ModoStatus, StatusPessoa } from "@/shared/api/tipos";
 
 export interface MeuStatus extends StatusPessoa {
   nome: string;
@@ -15,6 +16,16 @@ export const COR_ESTADO: Record<EstadoStatus, string> = {
   ocupado: "var(--erro)",
   offline: "var(--suave)",
 };
+
+/** O que o agente está fazendo, na ordem em que diz mais: atividade, mensagem de status, estado. */
+export const fazendoO = (a: Agente): string =>
+  (a.status?.atividade && textos.status.atividades[a.status.atividade])
+  || [a.status?.emoji, a.status?.texto].filter(Boolean).join(" ")
+  || textos.status.estados[a.status?.estado ?? (a.online ? "online" : "offline")] || "";
+
+/** Mensagem escolhida pela pessoa ou, sem ela, o nome do modo ("Disponível"). */
+export const textoStatus = (st: MeuStatus): string =>
+  [st.emoji, st.texto].filter(Boolean).join(" ") || (textos.status.modos[st.modo] ?? "");
 
 export function useMeuStatus(ativo: boolean) {
   return useQuery({

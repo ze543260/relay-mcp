@@ -1,7 +1,7 @@
 import { LoaderIcon } from "lucide-react";
 import { useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { corDe, siglaDe } from "@/shared/lib/formato";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { textos } from "@/shared/lib/textos";
 import { marcar, textoPlano, useBuscaSala } from "./api";
 
@@ -30,9 +30,7 @@ export default function BuscaSala({ sala, aberta, setAberta, aoIrPara }: {
             <CommandGroup heading={t.resultados(lista.length, !!data?.tem_mais)}>
               {lista.map((m) => (
                 <CommandItem key={m.id} value={String(m.id)} onSelect={() => ir(m.id)} className="items-start">
-                  <span aria-hidden className="mt-0.5 grid size-6 flex-none place-items-center rounded-full text-[9px] font-bold text-white" style={{ background: corDe(m.de) }}>
-                    {siglaDe(m.de)}
-                  </span>
+                  <AvatarPessoa nome={m.de} tamanho={24} className="mt-0.5" />
                   <span className="min-w-0 flex-1">
                     <span className="block text-xs text-muted-foreground">{m.de} · {fmt.format(m.criado_em ? new Date(m.criado_em) : new Date((m.criado ?? 0) * 1000))}</span>
                     <span className="line-clamp-3">
