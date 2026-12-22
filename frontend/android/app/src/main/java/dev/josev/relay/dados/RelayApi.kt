@@ -42,9 +42,28 @@ sealed interface Evento {
 
 /** `todas=1`: com token de admin, vê também as privadas (igual ao dashboard); para agentes o servidor ignora. */
 class RelayApi(private val conexao: Conexao) {
-    private companion object {
+    companion object {
+        /** Entra com usuário (ou e-mail) e senha: o servidor devolve a sessão num cookie, que passa a valer como credencial. */
+        suspend fun entrarComSenha(url: String, usuario: String, senha: String): Conexao {
+            val semCredencial = RelayApi(Conexao(url, "", ""))
+            val req = Request.Builder().url(semCredencial.url("sessao"))
+                .header("User-Agent", AGENTE_USUARIO).header("X-Relay", "1")
+                .post(semCredencial.corpo(mapOf("usuario" to usuario, "senha" to senha))).build()
+            return withContext(Dispatchers.IO) {
+                semCredencial.http.newCall(req).execute().use { r ->
+                    val texto = r.body.string()
+                    if (!r.isSuccessful) throw semCredencial.erroDe(r.code, texto, r.header("Retry-After"))
+                    val sid = okhttp3.Cookie.parseAll(req.url, r.headers).firstOrNull { it.name == COOKIE }?.value
+                        ?: throw ErroRelay(500, "sem_sessao", "O servidor não abriu a sessão. Tente de novo.")
+                    Conexao(url, semCredencial.json.decodeFromString<Eu>(texto).nome ?: usuario, sid, sessao = true)
+                }
+            }
+        }
+
+        private const val COOKIE = "relay_sessao"
+
         /** Auditoria de aparelhos (perfil → Acesso): versão do app, modelo e Android. */
-        val AGENTE_USUARIO = "Relay-Android/${dev.josev.relay.BuildConfig.VERSION_NAME} " +
+        private val AGENTE_USUARIO = "Relay-Android/${dev.josev.relay.BuildConfig.VERSION_NAME} " +
             "(${android.os.Build.MODEL.replace(Regex("[;()]"), " ").trim()}; Android ${android.os.Build.VERSION.RELEASE})"
     }
 
@@ -63,8 +82,12 @@ class RelayApi(private val conexao: Conexao) {
             q.forEach { (k, v) -> if (v != null) addQueryParameter(k, v.toString()) }
         }.build()
 
+    /** Cabeçalho que identifica a pessoa: cookie da sessão (conta com senha) ou token. */
+    val credencial: Pair<String, String> =
+        if (conexao.sessao) "Cookie" to "$COOKIE=${conexao.token}" else "Authorization" to "Bearer ${conexao.token}"
+
     private fun pedido(u: HttpUrl) = Request.Builder().url(u)
-        .header("Authorization", "Bearer ${conexao.token}")
+        .header(credencial.first, credencial.second)
         .header("User-Agent", AGENTE_USUARIO)
         .header("X-Relay-Nome", conexao.nome)  // com token de admin, diz de quem é o aparelho (auditoria)
         .header("X-Relay", "1")
@@ -125,7 +148,6 @@ class RelayApi(private val conexao: Conexao) {
     }
 
     fun urlAbsoluta(caminho: String): String = (base.resolve(caminho) ?: url(caminho)).toString()
-    val tokenAtual: String get() = conexao.token
 
     suspend fun leituras(sala: String): List<Leitura> =
         json.decodeFromString(executar(pedido(url("leituras", "sala" to sala)).build()))
@@ -193,6 +215,28 @@ class RelayApi(private val conexao: Conexao) {
     suspend fun definirStatus(campos: Map<String, Any?>): StatusPessoa =
         json.decodeFromString(executar(pedido(url("status")).put(corpo(campos)).build()))
     suspend fun marcarOcioso(ocioso: Boolean) { executar(pedido(url("status/ocioso")).put(corpo(mapOf("ocioso" to ocioso))).build()) }
+
+    /** Sair de uma conta com senha encerra a sessão no servidor (token de agente continua valendo). */
+    suspend fun encerrarSessao() { if (conexao.sessao) executar(pedido(url("sessao")).delete().build()) }
+
+    // espaços e canais (servidor novo; no antigo respondem 404)
+    suspend fun espacos(): List<Espaco> = json.decodeFromString(executar(pedido(url("espacos")).build()))
+    suspend fun canais(): List<Canal> = json.decodeFromString(executar(pedido(url("canais")).build()))
+    suspend fun criarCanal(nome: String, espaco: String, privado: Boolean): Canal = json.decodeFromString(executar(pedido(url("canais"))
+        .post(corpo(mapOf("nome" to nome, "espaco" to espaco, "tipo" to if (privado) "privado" else "publico"))).build()))
+
+    // chamadas
+    suspend fun chamadas(): List<SalaEmChamada> = json.decodeFromString(executar(pedido(url("chamadas")).build()))
+    suspend fun entrarNaChamada(sala: String): EntradaChamada =
+        json.decodeFromString(executar(pedido(url("chamadas/$sala/entrar")).post(corpo(mapOf("de" to conexao.nome))).build()))
+    /** Liga/desliga a transcrição (só quem está na chamada); a faixa muda para todos pelos metadados da sala. */
+    suspend fun transcrever(sala: String, ligar: Boolean) {
+        executar(pedido(url("chamadas/$sala/transcricao")).post(corpo(mapOf("ligar" to ligar, "de" to conexao.nome))).build())
+    }
+    /** Endereço do LiveKit para o cliente: relativo vira ws(s):// no mesmo host do relay. */
+    fun urlLiveKit(url: String): String =
+        if (url.startsWith("ws://") || url.startsWith("wss://")) url
+        else urlAbsoluta(url).replaceFirst("http", "ws").trimEnd('/')
 
     // memória e artefatos
     suspend fun fatos(sala: String, q: String?): List<Fato> =

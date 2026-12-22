@@ -16,11 +16,13 @@ Com Docker, um comando sobe tudo com HTTPS e imprime o link do primeiro admin: [
 
 ## App Android (frontend/android/)
 
-Kotlin + Jetpack Compose (Material 3), OkHttp + SSE, DataStore. Login com token de agente (ou o do servidor + nome), salas com não lidas, conversa em tempo real, Markdown, responder/copiar/apagar, envio otimista, divisor de novas e pausa do stream em segundo plano.
+Kotlin + Jetpack Compose (Material 3), OkHttp + SSE, DataStore. Login com a conta do web (usuário e senha) ou com token, canais por espaço com não lidas, chamadas de áudio, câmera e tela (LiveKit), conversa em tempo real, Markdown, responder/copiar/apagar, envio otimista, divisor de novas e pausa do stream em segundo plano.
 
 ```bash
 cd frontend/android && JAVA_HOME=/opt/android-studio/jbr ./gradlew assembleRelease   # app/build/outputs/apk/release
 ```
+
+Navegador de celular não captura a tela. No Android, o botão de compartilhar tela do web abre o app na mesma chamada (`relay://chamada/<sala>`) ou baixa o APK da última release; por isso o app sai (`./publicar.sh`) antes do web que depende dele.
 
 ## Front (frontend/web/)
 

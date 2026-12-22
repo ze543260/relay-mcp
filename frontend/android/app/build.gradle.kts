@@ -14,6 +14,8 @@ android {
         // Publicação: ./publicar.sh 1.1 → passa -Pcodigo e -Pversao (tag app-<codigo> nas Releases).
         versionCode = (project.findProperty("codigo") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versao") as String?) ?: "1.0"
+        // O WebRTC traz bibliotecas nativas: só as de celular de verdade (sem x86).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildTypes {
         release {
@@ -53,5 +55,6 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.androidx.work)
     implementation(libs.okhttp.sse)
+    implementation(libs.livekit)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

@@ -9,7 +9,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-data class Conexao(val url: String, val nome: String, val token: String)
+/** `sessao`: entrou com usuário e senha, e `token` é o id da sessão (vai como cookie, igual ao web), não um token de agente. */
+data class Conexao(val url: String, val nome: String, val token: String, val sessao: Boolean = false)
+
+const val URL_PADRAO = "https://relay.rzone.stream"
+
+/** Endereços antigos do mesmo servidor (só na tailnet, sem HTTPS e sem chamadas): viram o endereço público. */
+private val URLS_ANTIGAS = setOf("http://100.125.4.73:8790", "http://100.112.90.56:8790")
+private fun urlAtual(url: String) = if (url.trimEnd('/') in URLS_ANTIGAS) URL_PADRAO else url
 
 private val Context.dados by preferencesDataStore("relay")
 
@@ -18,6 +25,7 @@ class Config(private val contexto: Context) {
     private val kUrl = stringPreferencesKey("url")
     private val kNome = stringPreferencesKey("nome")
     private val kToken = stringPreferencesKey("token")
+    private val kSessao = androidx.datastore.preferences.core.booleanPreferencesKey("sessao")
     private val kSala = stringPreferencesKey("sala")
     private val kTema = stringPreferencesKey("tema")
 
@@ -34,10 +42,10 @@ class Config(private val contexto: Context) {
 
     val conexao: Flow<Conexao?> = contexto.dados.data.map { p ->
         val url = p[kUrl]; val token = p[kToken]
-        if (url.isNullOrBlank() || token.isNullOrBlank()) null else Conexao(url, p[kNome].orEmpty(), token)
+        if (url.isNullOrBlank() || token.isNullOrBlank()) null else Conexao(urlAtual(url), p[kNome].orEmpty(), token, p[kSessao] ?: false)
     }
 
-    suspend fun ultimaUrl(): String = contexto.dados.data.first()[kUrl] ?: "http://100.125.4.73:8790"
+    suspend fun ultimaUrl(): String = contexto.dados.data.first()[kUrl]?.let(::urlAtual) ?: URL_PADRAO
     suspend fun ultimoNome(): String = contexto.dados.data.first()[kNome].orEmpty()
     suspend fun sala(): String = contexto.dados.data.first()[kSala] ?: "geral"
     suspend fun vistas(): Map<String, Long> = contexto.dados.data.first().asMap()
@@ -46,7 +54,7 @@ class Config(private val contexto: Context) {
         .mapValues { (it.value as? Long) ?: 0L }
 
     suspend fun salvar(c: Conexao) = contexto.dados.edit {
-        it[kUrl] = c.url; it[kNome] = c.nome; it[kToken] = c.token
+        it[kUrl] = c.url; it[kNome] = c.nome; it[kToken] = c.token; it[kSessao] = c.sessao
     }
 
     suspend fun salvarSala(sala: String) = contexto.dados.edit { it[kSala] = sala }
@@ -66,5 +74,5 @@ class Config(private val contexto: Context) {
     suspend fun notificado(sala: String): Long = contexto.dados.data.first()[kNotificado(sala)] ?: 0L
     suspend fun marcarNotificado(sala: String, id: Long) = contexto.dados.edit { it[kNotificado(sala)] = id }
 
-    suspend fun sair() = contexto.dados.edit { it.remove(kToken) }
+    suspend fun sair() = contexto.dados.edit { it.remove(kToken); it.remove(kSessao) }
 }

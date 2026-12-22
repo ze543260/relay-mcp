@@ -99,6 +99,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.filled.Call
 import dev.josev.relay.Estado
 import dev.josev.relay.RelayViewModel
 import dev.josev.relay.StatusConexao
@@ -169,7 +172,7 @@ private fun TelaPrincipalConteudo(vm: RelayViewModel, estado: Estado) {
                 Conversa(vm, estado, aoMenu = { escopo.launch { gaveta.open() } }, aba = aba, aoAba = { aba = it })
             }
         }
-        ToastSala(estado.toast, Modifier.align(Alignment.TopCenter), aoFechar = vm::fecharToast) { t ->
+        ToastSala(estado.toast, estado::tituloDe, Modifier.align(Alignment.TopCenter), aoFechar = vm::fecharToast) { t ->
             vm.fecharToast(); aba = Aba.CONVERSA; vm.abrirMensagem(t.sala, t.id)
         }
     }
@@ -177,7 +180,7 @@ private fun TelaPrincipalConteudo(vm: RelayViewModel, estado: Estado) {
 
 /** Mensagem de outra sala com o app aberto: desce do topo, some em 5 s; tocar abre a sala na mensagem. */
 @Composable
-private fun ToastSala(toast: dev.josev.relay.Toast?, modifier: Modifier, aoFechar: () -> Unit, aoAbrir: (dev.josev.relay.Toast) -> Unit) {
+private fun ToastSala(toast: dev.josev.relay.Toast?, titulo: (String) -> String, modifier: Modifier, aoFechar: () -> Unit, aoAbrir: (dev.josev.relay.Toast) -> Unit) {
     var ultimo by remember { mutableStateOf(toast) }
     if (toast != null) ultimo = toast
     LaunchedEffect(toast?.id) { if (toast != null) { kotlinx.coroutines.delay(5_000); aoFechar() } }
@@ -201,7 +204,7 @@ private fun ToastSala(toast: dev.josev.relay.Toast?, modifier: Modifier, aoFecha
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Text(
                         buildString {
-                            append(t.de); append(" em #"); append(t.sala)
+                            append(t.de); append(" em #"); append(titulo(t.sala))
                             if (t.quantas > 1) append(" · ${t.quantas} novas")
                         },
                         style = MaterialTheme.typography.labelSmall, color = if (t.mencao) cores.primary else cores.onSurfaceVariant,
@@ -217,9 +220,9 @@ private fun ToastSala(toast: dev.josev.relay.Toast?, modifier: Modifier, aoFecha
 
 @Composable
 private fun Gaveta(estado: Estado, aoEscolher: (String) -> Unit, aoSair: () -> Unit, tempoReal: Boolean, aoTempoReal: (Boolean) -> Unit, vm: RelayViewModel) {
-    var criando by remember { mutableStateOf(false) }
+    var criandoEm by remember { mutableStateOf<GrupoSalas?>(null) }
     var escolhendoStatus by remember { mutableStateOf(false) }
-    val salas = estado.salas.let { s -> if (s.any { it.sala == estado.sala }) s else listOf(dev.josev.relay.dados.Sala(estado.sala, 0)) + s }
+    val grupos = remember(estado.salas, estado.canais, estado.espacos, estado.sala) { gruposDaGaveta(estado) }
     Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).background(MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
@@ -235,32 +238,18 @@ private fun Gaveta(estado: Estado, aoEscolher: (String) -> Unit, aoSair: () -> U
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("SALAS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            IconButton({ criando = true }) { Icon(Icons.Filled.Add, "Entrar em outra sala") }
-        }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            items(salas, key = { it.sala }) { s ->
-                val ativa = s.sala == estado.sala
-                // Servidor novo conta por pessoa; o antigo só deixa saber "tem não lida".
-                val naoLidas = if (ativa) 0 else s.naoLidas ?: if ((s.ultimoId ?: 0) > (estado.vistas[s.sala] ?: 0)) -1 else 0
-                val mencoes = if (ativa) 0 else s.mencoes ?: 0
-                NavigationDrawerItem(
-                    label = {
-                        Column {
-                            Text(s.sala, fontWeight = FontWeight.Medium)
-                            Text(s.agentes.filter { it.isNotBlank() }.joinToString(", ").ifEmpty { "vazia" },
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            grupos.forEach { g ->
+                item(key = "grupo-${g.id}") {
+                    Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text((g.nome ?: "Salas").uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).semantics { heading() })
+                        if (g.podeCriar) IconButton({ criandoEm = g }) {
+                            Icon(Icons.Filled.Add, if (estado.espacos.isEmpty()) "Entrar em outra sala" else "Novo canal em ${g.nome ?: "Salas"}")
                         }
-                    },
-                    icon = { Icon(Icons.Filled.Tag, null) },
-                    badge = { SeloSala(naoLidas, mencoes) },
-                    selected = s.sala == estado.sala,
-                    onClick = { aoEscolher(s.sala) },
-                    colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer),
-                    modifier = Modifier.padding(vertical = 2.dp),
-                )
+                    }
+                }
+                items(g.salas, key = { it.sala }) { s -> ItemSala(s, estado) { aoEscolher(s.sala) } }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -303,7 +292,98 @@ private fun Gaveta(estado: Estado, aoEscolher: (String) -> Unit, aoSair: () -> U
             IconButton(aoSair) { Icon(Icons.AutoMirrored.Filled.Logout, "Sair") }
         }
     }
-    if (criando) NovaSala(aoFechar = { criando = false }, aoEntrar = { criando = false; aoEscolher(it) })
+    criandoEm?.let { g ->
+        if (estado.espacos.isEmpty()) NovaSala(aoFechar = { criandoEm = null }, aoEntrar = { criandoEm = null; aoEscolher(it) })
+        else NovoCanal(g, aoFechar = { criandoEm = null }) { nome, privado -> criandoEm = null; vm.criarCanal(nome, g.id, privado) }
+    }
+}
+
+private data class GrupoSalas(val id: String, val nome: String?, val salas: List<dev.josev.relay.dados.Sala>, val podeCriar: Boolean)
+
+/**
+ * Salas por espaço, com os canais que ainda não têm mensagem (`/salas` só conhece os que têm) e as reuniões logo
+ * abaixo da sala de origem. Num servidor antigo, ou com um espaço só, é um grupo sem nome. Igual ao web.
+ */
+private fun gruposDaGaveta(e: Estado): List<GrupoSalas> {
+    val porNome = LinkedHashMap<String, dev.josev.relay.dados.Sala>()
+    e.salas.forEach { porNome[it.sala] = it }
+    e.canais.filter { it.legivel && it.tipo != "reuniao" && it.nome !in porNome }.forEach {
+        porNome[it.nome] = dev.josev.relay.dados.Sala(it.nome, 0, titulo = it.titulo, espaco = it.espaco, tipo = it.tipo, arquivada = it.arquivadoEm != null)
+    }
+    val todas = if (e.sala in porNome) porNome.values.toList() else listOf(dev.josev.relay.dados.Sala(e.sala, 0)) + porNome.values
+    val reunioes = todas.filter { it.pai != null }.groupBy { it.pai }
+    val visiveis = todas.filter { it.pai == null && (!it.arquivada || it.sala == e.sala) }.flatMap { s ->
+        // Reuniões abertas sempre; encerradas, só as 3 últimas.
+        val (encerradas, abertas) = reunioes[s.sala].orEmpty().sortedByDescending { it.reuniao?.id ?: 0 }.partition { it.reuniao?.estado == "encerrada" }
+        listOf(s) + abertas + encerradas.take(3)
+    }
+    fun espacoDe(s: dev.josev.relay.dados.Sala): String =
+        s.espaco ?: s.pai?.let { p -> porNome[p]?.let(::espacoDe) } ?: e.espacos.firstOrNull { s.sala.startsWith("${it.id}.") }?.id ?: dev.josev.relay.dados.ESPACO_PADRAO
+    if (e.espacos.size <= 1) return listOf(GrupoSalas(e.espacos.firstOrNull()?.id ?: dev.josev.relay.dados.ESPACO_PADRAO, null, visiveis,
+        podeCriar = e.espacos.firstOrNull()?.papel != "convidado"))
+    return e.espacos.map { x -> GrupoSalas(x.id, x.nome, visiveis.filter { espacoDe(it) == x.id }, podeCriar = x.papel != "convidado") }
+}
+
+@Composable
+private fun ItemSala(s: dev.josev.relay.dados.Sala, estado: Estado, aoEscolher: () -> Unit) {
+    val ativa = s.sala == estado.sala
+    // Servidor novo conta por pessoa; o antigo só deixa saber "tem não lida".
+    val naoLidas = if (ativa) 0 else s.naoLidas ?: if ((s.ultimoId ?: 0) > (estado.vistas[s.sala] ?: 0)) -1 else 0
+    val mencoes = if (ativa) 0 else s.mencoes ?: 0
+    val emChamada = estado.emChamada?.get(s.sala) ?: 0
+    val reuniao = s.reuniao
+    NavigationDrawerItem(
+        label = {
+            Column {
+                Text(if (reuniao != null) "#${reuniao.id} ${reuniao.titulo}" else s.titulo ?: s.sala, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(when {
+                    emChamada > 0 -> if (emChamada == 1) "1 pessoa em chamada" else "$emChamada pessoas em chamada"
+                    reuniao != null -> if (reuniao.estado == "encerrada") "reunião encerrada" else "reunião aberta"
+                    else -> s.agentes.filter { it.isNotBlank() }.joinToString(", ").ifEmpty { "vazia" }
+                }, style = MaterialTheme.typography.bodyMedium, color = if (emChamada > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        },
+        icon = {
+            when {
+                emChamada > 0 -> Icon(Icons.Filled.Call, null, tint = MaterialTheme.colorScheme.primary)
+                reuniao != null -> Icon(Icons.Outlined.Event, null)
+                s.tipo == "privado" -> Icon(Icons.Outlined.Lock, "Canal privado")
+                else -> Icon(Icons.Filled.Tag, null)
+            }
+        },
+        badge = { SeloSala(naoLidas, mencoes) },
+        selected = ativa,
+        onClick = aoEscolher,
+        colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = MaterialTheme.colorScheme.primaryContainer),
+        modifier = Modifier.padding(start = if (reuniao != null) 20.dp else 0.dp, top = 2.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun NovoCanal(g: GrupoSalas, aoFechar: () -> Unit, aoCriar: (String, Boolean) -> Unit) {
+    var nome by remember { mutableStateOf("") }
+    var privado by remember { mutableStateOf(false) }
+    val valido = Regex("^[\\w.-]{1,64}$").matches(nome)
+    AlertDialog(
+        onDismissRequest = aoFechar,
+        title = { Text(if (g.nome == null) "Novo canal" else "Novo canal em ${g.nome}") },
+        text = {
+            Column {
+                OutlinedTextField(nome, { nome = it.trimStart().lowercase().replace(' ', '-') }, singleLine = true,
+                    label = { Text("Nome do canal") }, prefix = { Text("#") }, isError = nome.isNotEmpty() && !valido)
+                Row(Modifier.fillMaxWidth().clickable { privado = !privado }.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Privado", fontWeight = FontWeight.Medium)
+                        Text("Só quem for convidado vê", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Switch(privado, { privado = it })
+                }
+            }
+        },
+        confirmButton = { TextButton({ aoCriar(nome, privado) }, enabled = valido) { Text("Criar") } },
+        dismissButton = { TextButton(aoFechar) { Text("Cancelar") } },
+    )
 }
 
 /** `@N` (menções, em destaque) ou o número de não lidas; "pop" quando muda. -1 = há não lidas sem contagem. */
@@ -420,10 +500,11 @@ private fun Conversa(vm: RelayViewModel, estado: Estado, aoMenu: (() -> Unit)?, 
 
     Scaffold(
         topBar = {
+            Column {
             TopAppBar(
                 title = {
                     Column {
-                        Text("#${estado.sala}", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("#${estado.tituloDe(estado.sala)}", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val online = estado.agentes.filter { it.online }.map { it.nome }
                         Text(if (online.isEmpty()) textoStatus(estado) else "${online.size} online · ${online.take(3).joinToString(", ")}",
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -432,11 +513,14 @@ private fun Conversa(vm: RelayViewModel, estado: Estado, aoMenu: (() -> Unit)?, 
                 navigationIcon = { if (aoMenu != null) IconButton(aoMenu) { Icon(Icons.Filled.Menu, "Abrir salas") } },
                 actions = {
                     Participantes(estado, vm::abrirPerfil)
+                    dev.josev.relay.ui.chamada.BotaoChamada(vm, estado)
                     IconButton({ buscando = true }) { Icon(Icons.Outlined.Search, "Buscar mensagens") }
                     BotaoTema(vm)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
+            dev.josev.relay.ui.chamada.FaixaChamada(vm)
+            }
         },
         snackbarHost = { SnackbarHost(snack) },
         // Teclado aberto: a barra some e o composer encosta no teclado.
@@ -459,7 +543,7 @@ private fun Conversa(vm: RelayViewModel, estado: Estado, aoMenu: (() -> Unit)?, 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Box(Modifier.weight(1f)) {
                 if (estado.carregando && estado.mensagens.isEmpty()) Esqueleto()
-                else if (itens.isEmpty()) Vazio(estado.sala)
+                else if (itens.isEmpty()) Vazio(estado.tituloDe(estado.sala))
                 else LazyColumn(
                     state = lista, reverseLayout = true, modifier = Modifier.fillMaxSize(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -606,7 +690,7 @@ private fun BotaoTema(vm: RelayViewModel) {
 
 @Composable
 private fun Participantes(estado: Estado, aoAbrir: (String) -> Unit) {
-    val online = estado.agentes.filter { it.online && it.nome != "relay" }.take(4)
+    val online = estado.agentes.filter { it.online && it.nome != "relay" }.take(if (estado.emChamada == null) 4 else 3)
     Row(Modifier.padding(end = 4.dp), horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
         online.forEach { a ->
             // Anel na cor do fundo separa os avatares sobrepostos.

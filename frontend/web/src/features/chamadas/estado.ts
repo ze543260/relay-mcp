@@ -89,9 +89,6 @@ export function useEstadoChamada(): EstadoChamada {
   );
 }
 
-export const podeCompartilharTela = (): boolean =>
-  typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function";
-
 function pessoa(p: Participant, eu: boolean, somTela: boolean): PessoaNaChamada {
   return {
     identidade: p.identity, nome: p.name || p.identity, eu,
@@ -220,10 +217,12 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
       .on(RoomEvent.TrackUnsubscribed, (trilha, pub) => { calar(trilha, pub.trackSid); sync(); })
       .on(RoomEvent.Reconnecting, () => { if (atual === sala) definir({ fase: "reconectando" }); })
       .on(RoomEvent.Reconnected, () => { if (atual === sala) definir({ fase: "conectada" }); })
-      .on(RoomEvent.Disconnected, () => {
+      .on(RoomEvent.Disconnected, (motivo) => {
         if (atual !== sala) return;
         limpar();
-        avisar("erro", t.erros.caiu);
+        // Passar para o app (ou outra aba) derruba esta conexão de propósito: não é queda.
+        if (motivo === lk.DisconnectReason.DUPLICATE_IDENTITY) avisar("info", t.erros.outroAparelho);
+        else avisar("erro", t.erros.caiu);
       });
     await r.connect(urlLiveKit(entrada.url), entrada.token);
     if (minha !== geracao) { void r.disconnect(); return; }

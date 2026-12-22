@@ -76,7 +76,20 @@ data class Estado(
     val irPara: Long? = null,
     /** Buscando páginas antigas atrás do alvo de "ir para": a tela não rola pro fim nesse meio-tempo. */
     val temIrPendente: Boolean = false,
-)
+    /** Vazio num servidor antigo, sem espaços. */
+    val espacos: List<dev.josev.relay.dados.Espaco> = emptyList(),
+    val canais: List<dev.josev.relay.dados.Canal> = emptyList(),
+    /** sala -> quantas pessoas em chamada agora; null = o servidor não tem chamadas (o botão some). */
+    val emChamada: Map<String, Int>? = null,
+    /** Tela da chamada aberta (fechada, a chamada segue na faixa). */
+    val chamadaAberta: Boolean = false,
+    /** Sala vinda de um link relay://chamada/<sala>, esperando a pessoa confirmar. */
+    val conviteChamada: String? = null,
+) {
+    /** Nome curto do canal (`acme.geral` → `geral`). */
+    fun tituloDe(sala: String): String =
+        canais.firstOrNull { it.nome == sala }?.titulo ?: salas.firstOrNull { it.sala == sala }?.titulo ?: sala
+}
 
 class RelayViewModel(app: Application) : AndroidViewModel(app) {
     private val config = Config(app)
@@ -86,6 +99,7 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
     private var api: RelayApi? = null
     private var stream: Job? = null
     private var periodico: Job? = null
+    private var periodicoChamadas: Job? = null
     /** Com o app aberto: ouve todas as salas só pra avisos e selos (o serviço cala quando a tela está à vista). */
     private var geral: Job? = null
     private var ultimoGeral = 0L
@@ -106,6 +120,10 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        viewModelScope.launch { dev.josev.relay.chamadas.Chamadas.avisos.collect { a -> _estado.update { it.copy(aviso = a) } } }
+        viewModelScope.launch {
+            dev.josev.relay.chamadas.Chamadas.estado.collect { c -> if (!c.ativa) _estado.update { it.copy(chamadaAberta = false) } }
+        }
         ProcessLifecycleOwner.get().lifecycle.addObserver(ciclo)
         viewModelScope.launch {
             val c = config.conexao.first()
@@ -127,6 +145,14 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
         val final = c.copy(nome = eu.nome ?: c.nome)
         config.salvar(final)
         conectar(final, silencioso = false, admin = eu.admin)
+    }
+
+    /** Conta com usuário (ou e-mail) e senha, a mesma do web. */
+    suspend fun entrarComSenha(url: String, usuario: String, senha: String) {
+        val c = RelayApi.entrarComSenha(url.trim().trimEnd('/'), usuario.trim(), senha)
+        val eu = RelayApi(c).eu()
+        config.salvar(c)
+        conectar(c, silencioso = false, admin = eu.admin)
     }
 
     private suspend fun conectar(c: Conexao, silencioso: Boolean, admin: Boolean? = null) {
@@ -151,14 +177,25 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
         periodico = viewModelScope.launch {
             while (isActive) { atualizarListas(); delay(30_000) }
         }
+        periodicoChamadas?.cancel()
+        periodicoChamadas = viewModelScope.launch {
+            while (isActive) {
+                val naTela = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+                if (naTela && !atualizarChamadas()) break
+                delay(10_000)
+            }
+        }
         if (!silencioso) Unit
     }
 
     fun sair() {
         dev.josev.relay.notificacoes.Notificacoes.cancelarAgenda(getApplication())
         dev.josev.relay.notificacoes.ServicoTempoReal.parar(getApplication())
-        stream?.cancel(); periodico?.cancel(); geral?.cancel(); api = null
-        viewModelScope.launch { config.sair() }
+        dev.josev.relay.chamadas.Chamadas.sair()
+        stream?.cancel(); periodico?.cancel(); periodicoChamadas?.cancel(); geral?.cancel()
+        val anterior = api
+        api = null
+        viewModelScope.launch { config.sair(); runCatching { anterior?.encerrarSessao() } }
         _estado.value = Estado(verificando = false)
     }
 
@@ -186,6 +223,39 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { a.meuStatus() }.onSuccess(::guardarStatus)
         runCatching { a.salas() }.onSuccess { s -> _estado.update { it.copy(salas = s) } }
         runCatching { a.agentes() }.onSuccess { ag -> _estado.update { it.copy(agentes = ag) } }
+        runCatching { a.espacos() }.onSuccess { e -> _estado.update { it.copy(espacos = e) } }
+        runCatching { a.canais() }.onSuccess { c -> _estado.update { it.copy(canais = c) } }
+    }
+
+    // --- chamadas --------------------------------------------------------------
+
+    /** false = este servidor não tem chamadas: nem adianta perguntar de novo. */
+    private suspend fun atualizarChamadas(): Boolean {
+        val a = api ?: return false
+        return runCatching { a.chamadas() }.fold(
+            { lista -> _estado.update { it.copy(emChamada = lista.associate { c -> c.sala to c.participantes }) }; true },
+            { e -> !(e is ErroRelay && e.status == 404) },
+        )
+    }
+
+    fun entrarNaChamada(sala: String) {
+        val a = api ?: return
+        dev.josev.relay.chamadas.Chamadas.entrar(getApplication(), a, sala, _estado.value.tituloDe(sala))
+        _estado.update { it.copy(chamadaAberta = true, conviteChamada = null) }
+    }
+    fun abrirChamada() = _estado.update { it.copy(chamadaAberta = dev.josev.relay.chamadas.Chamadas.estado.value.ativa) }
+    fun recolherChamada() = _estado.update { it.copy(chamadaAberta = false) }
+    fun convidarParaChamada(sala: String) = _estado.update { it.copy(conviteChamada = sala) }
+    fun dispensarConvite() = _estado.update { it.copy(conviteChamada = null) }
+
+    /** Cria o canal no espaço e abre. Servidor antigo (sem espaços) cria a sala na primeira mensagem. */
+    fun criarCanal(nome: String, espaco: String, privado: Boolean) {
+        val a = api ?: return
+        viewModelScope.launch {
+            runCatching { a.criarCanal(nome, espaco, privado) }
+                .onSuccess { c -> _estado.update { it.copy(canais = it.canais + c) }; abrirSala(c.nome) }
+                .onFailure(::tratar)
+        }
     }
 
     /** Vindo de uma notificação: abre a sala agora ou depois de conectar. */
@@ -444,7 +514,7 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
         val a = api ?: return
         val dm = getApplication<Application>().getSystemService(android.app.DownloadManager::class.java)
         val req = android.app.DownloadManager.Request(android.net.Uri.parse(a.urlAbsoluta(anexo.url) + "?baixar=1"))
-            .addRequestHeader("Authorization", "Bearer ${a.tokenAtual}")
+            .addRequestHeader(a.credencial.first, a.credencial.second)
             .setTitle(anexo.nome)
             .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, anexo.nome)
