@@ -9,7 +9,11 @@ import { AbrirArtefatoContexto } from "@/features/artefatos/api";
 import { useSessao } from "@/features/auth/sessao";
 import { emAndamento, ResumoCanal } from "@/features/canal/ResumoCanal";
 import { useCasca } from "@/features/casca/contexto";
-import { BotaoChamada, FaixaChamada } from "@/features/chamadas/Chamada";
+import { BotaoChamada } from "@/features/chamadas/Chamada";
+import { useEstadoChamada } from "@/features/chamadas/estado";
+import { FaixaChamada } from "@/features/chamadas/Minimizada";
+import { Palco } from "@/features/chamadas/Palco";
+import { useVista } from "@/features/chamadas/vista";
 import { useReunioes, useTarefas } from "@/features/equipe/api";
 import { ESPACO_PADRAO, useCanais } from "@/features/espacos/api";
 import { FaixaTicket } from "@/features/jira/CartaoTicket";
@@ -19,6 +23,7 @@ import { useDigitando, useLeituras, useMarcarLeitura } from "@/features/mensagen
 import { useConversa } from "@/features/mensagens/useConversa";
 import { cn } from "@/lib/utils";
 import type { Mensagem } from "@/shared/api/tipos";
+import { useSalas } from "@/features/salas/useSalas";
 import { textoConexao } from "@/features/salas/SeletorEspaco";
 import { gravar, ler, lerJson } from "@/shared/lib/armazenamento";
 import { textos } from "@/shared/lib/textos";
@@ -163,7 +168,8 @@ export function RotaSala() {
   const { data: reunioes } = useReunioes(sala);
   const reuniaoAtiva = reunioes?.some((r) => r.estado !== "encerrada") ?? false;
   // Canal de reunião ("<canal>.reuniao-<id>"): cabeçalho com o título e volta para o canal de origem.
-  const doCanal = reunioes?.find((r) => r.canal === sala);
+  // Reunião antiga guarda a própria sala como canal: essa não tem canal separado.
+  const doCanal = reunioes?.find((r) => r.canal === sala && r.sala !== sala);
   const base = doCanal?.sala ?? sala;
   const canal = canais?.find((c) => c.nome === base);
   const titulo = canal?.titulo ?? base;
@@ -198,6 +204,28 @@ export function RotaSala() {
   const caiu = estadoConexao.tipo === "reconectando" || estadoConexao.tipo === "sem-acesso";
   const legendaCelular = caiu ? textoConexao(estadoConexao) : aba !== "conversa" ? rotuloAba : andando > 0 ? tr.emAndamento(andando) : canal?.topico;
 
+  const conversaECampo = (
+    <>
+      <Conversa key={sala} sala={sala} titulo={titulo} eu={nome} carregando={conversa.estado.tipo === "carregando"}
+        ultimaLida={ultimaLida.id} aoLer={aoLer} admin={admin} aoResponder={setRespondendo} leituras={leituras} apelidos={apelidos} {...conversa}
+        irPara={msg ?? null} aoChegarEm={chegou} aoIrPara={irPara} />
+      <Composer key={`c-${sala}`} sala={sala} titulo={titulo} rotuloSala={doCanal?.titulo} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
+        aoEnviar={(texto, replyTo, anexos) => conversa.enviar(texto, nome, replyTo, anexos)}
+        aoDigitar={(d) => (d ? digitar.avisar() : digitar.parar())} />
+    </>
+  );
+  // Na chamada deste canal o palco toma a tela; minimizada, ela vai para a barra lateral (no celular, uma faixa).
+  const chamada = useEstadoChamada();
+  const { aberta } = useVista();
+  const emPalco = chamada.fase !== "ociosa" && chamada.sala === sala && aberta && aba === "conversa";
+  const naChamada = chamada.fase !== "ociosa" ? chamada.sala : null;
+  // Ao sair, a contagem guardada ainda me inclui: pergunta de novo, com um tempo para o servidor notar a saída.
+  useEffect(() => {
+    if (!naChamada) return;
+    return () => { setTimeout(() => void qc.invalidateQueries({ queryKey: ["chamada", naChamada] }), 1500); };
+  }, [naChamada, qc]);
+  const { data: salas } = useSalas();
+
   return (
     <AbrirArtefatoContexto.Provider value={abrirArtefato}>
       {buscaSalaUsada && (
@@ -205,6 +233,9 @@ export function RotaSala() {
           <BuscaSala sala={sala} aberta={buscaSala} setAberta={setBuscaSala} aoIrPara={irPara} />
         </Suspense>
       )}
+      {emPalco ? (
+        <Palco titulo={doCanal?.titulo ?? titulo} novas={salas?.find((s) => s.sala === sala)?.nao_lidas ?? 0} aoLado={largo} mostrarConversa={msg ?? responder} conversa={conversaECampo} />
+      ) : (
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="flex-none border-b bg-card px-1 pt-[env(safe-area-inset-top)] md:px-6 md:pt-3">
@@ -249,7 +280,7 @@ export function RotaSala() {
               ))}
             </div>
           </header>
-          <FaixaChamada salaAtual={sala} />
+          <FaixaChamada />
           <FaixaTicket sala={sala} />
           {reuniaoAtiva && <Suspense fallback={null}><FaixaReuniao sala={sala} eu={nome} admin={admin} /></Suspense>}
           {novaReuniao && (
@@ -265,16 +296,7 @@ export function RotaSala() {
                 : aba === "memoria" ? (
                   <Memoria sala={base} admin={admin} abrirMensagem={(id) => void navegar({ to: "/s/$sala", params: { sala: base }, search: { msg: id } })} />
                 ) : aba === "quadro" ? <Quadro sala={base} eu={nome} admin={admin} abrir={tarefa ?? null} />
-                : (
-                  <>
-                    <Conversa key={sala} sala={sala} titulo={titulo} eu={nome} carregando={conversa.estado.tipo === "carregando"}
-                      ultimaLida={ultimaLida.id} aoLer={aoLer} admin={admin} aoResponder={setRespondendo} leituras={leituras} apelidos={apelidos} {...conversa}
-                      irPara={msg ?? null} aoChegarEm={chegou} aoIrPara={irPara} />
-                    <Composer key={`c-${sala}`} sala={sala} titulo={titulo} rotuloSala={doCanal?.titulo} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
-                      aoEnviar={(texto, replyTo, anexos) => conversa.enviar(texto, nome, replyTo, anexos)}
-                      aoDigitar={(d) => (d ? digitar.avisar() : digitar.parar())} />
-                  </>
-                )}
+                : conversaECampo}
             </Suspense>
           </div>
         </div>
@@ -282,6 +304,7 @@ export function RotaSala() {
           <aside aria-label={tr.abrir} className="w-75 flex-none overflow-y-auto border-l bg-card">{resumo()}</aside>
         )}
       </div>
+      )}
       <Sheet open={resumoPorCima} onOpenChange={setResumoPorCima}>
         <SheetContent side="right" className="w-full gap-0 overflow-y-auto bg-card pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] data-[side=right]:w-[min(22rem,90vw)]">
           <SheetHeader className="border-b"><SheetTitle className="text-base">{titulo}</SheetTitle></SheetHeader>

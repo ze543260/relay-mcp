@@ -1,8 +1,9 @@
 import { DownloadIcon, MonitorUpIcon, SmartphoneIcon } from "lucide-react";
 import { useState } from "react";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { classeControle, RotuloControle } from "./Controles";
 import { linkApp, URL_APK } from "./telaNoCelular";
 import { textosChamada } from "./textos";
 
@@ -13,10 +14,10 @@ export function TelaPeloApp({ sala, modo, desligado }: { sala: string; modo: "ap
   const [aberto, setAberto] = useState(false);
   return (
     <>
-      <Button variant="outline" size="icon" className="size-11 md:size-8" disabled={desligado} aria-haspopup="dialog"
+      <button type="button" className={classeControle("normal")} disabled={desligado} aria-haspopup="dialog"
         aria-label={textosChamada.compartilharTela} title={textosChamada.compartilharTela} onClick={() => setAberto(true)}>
-        <MonitorUpIcon />
-      </Button>
+        <MonitorUpIcon aria-hidden /><RotuloControle curto={textosChamada.curtos.tela}>{textosChamada.curtos.mostrarTela}</RotuloControle>
+      </button>
       <Dialog open={aberto} onOpenChange={setAberto}>
         <DialogContent>
           <DialogHeader>
