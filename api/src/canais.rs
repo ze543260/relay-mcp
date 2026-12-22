@@ -308,11 +308,16 @@ pub fn revogar_meu_agente(con: &Connection, quem: &Quem, p: &Perfil, espaco: &st
 pub fn membros_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<Value> {
     exigir_no_espaco(con, p, espaco)?;
     let mut st = con
-        .prepare("SELECT nome, papel, entrou FROM espaco_membro WHERE espaco=? ORDER BY nome")
+        .prepare("SELECT m.nome, m.papel, m.entrou, a.tipo, a.dono FROM espaco_membro m LEFT JOIN agente a ON a.nome=m.nome \
+                  WHERE m.espaco=? ORDER BY m.nome")
         .map_err(erro_db)?;
     let itens = st
         .query_map([espaco], |r| {
-            Ok(json!({ "nome": r.get::<_, String>(0)?, "papel": r.get::<_, String>(1)?, "entrou_em": iso(r.get(2)?) }))
+            // `tipo` e `dono` são null para quem não tem linha em `agente` (entrou só com o token de admin).
+            Ok(json!({
+                "nome": r.get::<_, String>(0)?, "papel": r.get::<_, String>(1)?, "entrou_em": iso(r.get(2)?),
+                "tipo": r.get::<_, Option<String>>(3)?, "dono": r.get::<_, Option<String>>(4)?,
+            }))
         })
         .map_err(erro_db)?
         .collect::<rusqlite::Result<Vec<_>>>()
