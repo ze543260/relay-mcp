@@ -8,7 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { ler, gravar } from "@/shared/lib/armazenamento";
-import { corDe, siglaDe } from "@/shared/lib/formato";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { textos } from "@/shared/lib/textos";
 import { useConfigJira, useIrParaSalaTicket, useMoverTicket, useQuadroJira, type ColunaJira, type Ticket } from "./api";
 
@@ -25,9 +25,7 @@ function Responsavel({ nome }: { nome: string }) {
   if (!nome) return <span className="text-[11.5px] text-muted-foreground">{t.semResponsavel}</span>;
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
-      <span aria-hidden className="grid size-5 flex-none place-items-center rounded-md text-[8.5px] font-semibold text-white" style={{ background: corDe(nome) }}>
-        {siglaDe(nome)}
-      </span>
+      <AvatarPessoa nome={nome} tamanho={20} />
       <span className="truncate">{nome}</span>
     </span>
   );

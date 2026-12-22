@@ -4,10 +4,11 @@ import { ESPACO_PADRAO, useCanais, useEspacos } from "@/features/espacos/api";
 import { api } from "@/shared/api/cliente";
 import type { Sala } from "@/shared/api/tipos";
 
-export function useSalas() {
+export function useSalas(ativo = true) {
   return useQuery({
     queryKey: ["salas"],
     queryFn: ({ signal }) => api<Sala[]>("/salas", { sinal: signal }),
+    enabled: ativo,
     // As outras salas não chegam pelo SSE da sala aberta: os selos se atualizam por aqui.
     refetchInterval: 20_000,
   });
@@ -15,7 +16,7 @@ export function useSalas() {
 
 /** Salas agrupadas por espaço, com os canais que ainda não têm mensagem (`/salas` só conhece os que têm).
  * Num servidor antigo, sem `/canais`, é um grupo só, sem nome. */
-export function useSalasPorEspaco(atual: string) {
+export function useSalasPorEspaco(atual: string | null) {
   const { data: salas, isPending } = useSalas();
   const { data: canais } = useCanais();
   const { data: espacos } = useEspacos();
@@ -27,7 +28,7 @@ export function useSalasPorEspaco(atual: string) {
       }
     }
     // A sala aberta pelo link aparece mesmo antes da primeira mensagem.
-    const todas = porNome.has(atual) ? [...porNome.values()] : [{ sala: atual, total: 0, agentes: [] } as Sala, ...porNome.values()];
+    const todas = atual === null || porNome.has(atual) ? [...porNome.values()] : [{ sala: atual, total: 0, agentes: [] } as Sala, ...porNome.values()];
     const visiveis = todas.filter((s) => !s.pai && (!s.arquivada || s.sala === atual));
     const espacoDe = (s: Sala) => s.espaco ?? espacos?.find((x) => s.sala.startsWith(`${x.id}.`))?.id ?? ESPACO_PADRAO;
     const varios = (espacos?.length ?? 0) > 1;

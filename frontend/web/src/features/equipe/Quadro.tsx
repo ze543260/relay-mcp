@@ -1,6 +1,5 @@
 import { CalendarIcon, CheckSquareIcon, ChevronLeftIcon, ChevronRightIcon, FlagIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from "lucide-react";
 import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,12 +7,12 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { corDe, ehIa, horaDe, siglaDe } from "@/shared/lib/formato";
+import { horaDe } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
 import { PRIORIDADES, STATUS, useEquipe, useEtiquetas, useSprints, useTarefas, type Prioridade, type Status, type Tarefa } from "./api";
 import { ChipEtiqueta, IconePrioridade } from "./pecas";
 import { formatarPrazo } from "./prazo";
-import { FotoPerfil } from "@/features/perfil/FotoPerfil";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 
 const PainelTarefa = lazy(() => import("./PainelTarefa"));
 
@@ -53,12 +52,7 @@ function Meta({ tarefa }: { tarefa: Tarefa }) {
 function Responsavel({ nome }: { nome: string }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <Avatar aria-hidden className={cn("size-5", !ehIa(nome) && "rounded-md after:rounded-md")}>
-        <FotoPerfil nome={nome} className={cn(!ehIa(nome) && "rounded-md")} />
-        <AvatarFallback className={cn("text-[8.5px] font-semibold text-white", !ehIa(nome) && "rounded-md")} style={{ background: corDe(nome) }}>
-          {siglaDe(nome)}
-        </AvatarFallback>
-      </Avatar>
+      <AvatarPessoa nome={nome} tamanho={20} />
       <span className="truncate">{nome}</span>
     </span>
   );

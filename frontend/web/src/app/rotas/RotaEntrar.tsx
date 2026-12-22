@@ -27,10 +27,9 @@ export function RotaEntrar() {
   const navegar = useNavigate();
   const [modo, setModo] = useState<Modo>("senha");
   const [ocupado, setOcupado] = useState(false);
-  const destino = volta ?? ler("relay-sala") ?? "geral";
 
-  if (logado && !ocupado) return <Navigate to="/s/$sala" params={{ sala: destino }} replace />;
-  const entrou = () => void navegar({ to: "/s/$sala", params: { sala: destino }, replace: true });
+  if (logado && !ocupado) return volta ? <Navigate to="/s/$sala" params={{ sala: volta }} replace /> : <Navigate to="/" replace />;
+  const entrou = () => void (volta ? navegar({ to: "/s/$sala", params: { sala: volta }, replace: true }) : navegar({ to: "/", replace: true }));
 
   if (modo === "esqueci") return <Esqueci voltar={() => setModo("senha")} />;
   return (

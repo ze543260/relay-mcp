@@ -2,13 +2,20 @@ import type { Mensagem } from "../api/tipos";
 
 import { CORES_AGENTES as CORES } from "@/styles/tokens";
 
-export function corDe(nome: string): string {
+/** `claude-ana` → `ana`: sem outra informação, o agente é de quem está no nome. */
+export const semPrefixo = (nome: string): string => nome.replace(/^claude-/, "") || nome;
+
+/** Índice (0–7) da cor de uma pessoa. O agente usa a cor de quem responde por ele. */
+export function indiceCor(nome: string): number {
   let h = 0;
-  for (const c of nome) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return CORES[h % CORES.length] ?? CORES[0];
+  for (const c of semPrefixo(nome)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h % CORES.length;
 }
 
-export const siglaDe = (nome: string): string => (nome.replace(/^claude-/, "") || nome).slice(0, 2).toUpperCase();
+/** Cor fixa (hex), para onde não dá para usar os tokens `--agente-N`, que mudam com o tema. */
+export const corDe = (nome: string): string => CORES[indiceCor(nome)] ?? CORES[0];
+
+export const siglaDe = (nome: string): string => semPrefixo(nome).slice(0, 2).toUpperCase();
 
 /** Claudes e bots (modelos locais) contam como IA; o resto é humano. */
 export const ehIa = (nome: string): boolean => /^(claude|gemma|qwen|llama|gpt)/.test(nome);
@@ -22,6 +29,18 @@ const fmtDiaHora = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-
 export function horaDe(ms: number): string {
   const d = new Date(ms);
   return (new Date().toDateString() === d.toDateString() ? fmtHora : fmtDiaHora).format(d);
+}
+
+/** Só a hora, sem a data (margem de uma mensagem agrupada). */
+export const horaCurta = (ms: number): string => fmtHora.format(new Date(ms));
+
+/** "agora", "18 min", "3 h", "2 d": há quanto tempo. */
+export function haQuanto(ms: number): string {
+  const min = Math.max(0, Math.floor((Date.now() - ms) / 60_000));
+  if (min < 1) return "agora";
+  if (min < 60) return `${min} min`;
+  if (min < 1440) return `${Math.floor(min / 60)} h`;
+  return `${Math.floor(min / 1440)} d`;
 }
 
 // crypto.randomUUID só existe em contexto seguro (HTTPS/localhost); pelo IP do Tailscale é http.

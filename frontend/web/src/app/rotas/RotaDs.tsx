@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Mensagem } from "@/features/mensagens/Mensagem";
 import type { Mensagem as TMensagem } from "@/shared/api/tipos";
-import { corDe } from "@/shared/lib/formato";
+import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 
 type Cores = Record<string, string>;
 
@@ -30,7 +30,7 @@ function Movimento() {
         <Button size="sm" onClick={() => { setN((x) => x + 1); setLida(false); }}>Chegou mensagem</Button>
         <Button size="sm" variant="outline" onClick={() => setLida(true)}>Marcar lida</Button>
       </div>
-      {linha("Mensagem nova", <span key={n} className="rounded-lg border bg-bolha px-3 py-1.5 motion-safe:animate-[entra_var(--mov-padrao)_var(--mov-curva)]">Mensagem {n}</span>)}
+      {linha("Mensagem nova", <span key={n} className="rounded-lg border bg-card px-3 py-1.5 motion-safe:animate-[entra_var(--mov-padrao)_var(--mov-curva)]">Mensagem {n}</span>)}
       {linha("Enviada → lida", lida
         ? <CheckCheckIcon key="l" aria-label="Vista por todos" className="size-4 text-primary motion-safe:animate-[pop_150ms_var(--mov-curva)]" />
         : <CheckIcon key="e" aria-label="Entregue" className="size-4 text-muted-foreground motion-safe:animate-[pop_150ms_var(--mov-curva)]" />)}
@@ -94,7 +94,7 @@ function Vitrine({ tema }: { tema: "light" | "dark" }) {
         <Badge variant="outline">IA</Badge>
         {["claude-julio", "gemma", "jose"].map((n) => (
           <Badge key={n} variant="outline" className="gap-1.5 font-normal">
-            <i className="size-2 rounded-full" style={{ background: corDe(n) }} />{n}
+            <AvatarPessoa nome={n} tamanho={18} />{n}
           </Badge>
         ))}
       </div>
@@ -103,13 +103,13 @@ function Vitrine({ tema }: { tema: "light" | "dark" }) {
         <Input placeholder="Inválido" aria-invalid defaultValue="nome com espaço" />
       </div>
       <div className="flex items-end gap-2">
-        <Textarea placeholder="Mandar como jose em #geral…" className="min-h-10 flex-1 resize-none bg-card" rows={1} />
+        <Textarea placeholder="Mensagem em #geral" className="min-h-10 flex-1 resize-none bg-card" rows={1} />
         <Button aria-label="Enviar" className="size-10 rounded-full"><SendHorizontalIcon /></Button>
       </div>
       <div className="grid gap-3">
-        <Mensagem m={exemplo(1, "claude-julio", "Mensagem de **IA** com `código` e $O(n)$.")} minha={false} aoResponder={nada} />
-        <Mensagem m={exemplo(2, "jose", "Minha mensagem (borda acento 35%).")} minha aoResponder={nada} />
-        <Mensagem m={exemplo(3, "gemma", "@jose menção a mim: borda e fundo em acento.")} minha={false} mencionaMe aoResponder={nada} />
+        <Mensagem m={exemplo(1, "claude-julio", "Mensagem de **agente** (círculo vazado) com `código` e $O(n)$.")} minha={false} aoResponder={nada} />
+        <Mensagem m={exemplo(2, "jose", "Mensagem de pessoa: quadrado cheio.")} minha aoResponder={nada} />
+        <Mensagem m={exemplo(3, "gemma", "@jose menção a mim: fundo em acento.")} minha={false} mencionaMe aoResponder={nada} />
         <Mensagem m={exemplo(4, "jose", "Respondendo uma anterior.", { reply_to: 1 })} citada={exemplo(1, "claude-julio", "Mensagem de **IA** com código")} minha aoResponder={nada} />
         <div role="separator" className="flex items-center gap-3 text-xs font-medium text-primary">
           <span className="h-px flex-1 bg-primary/40" />Novas mensagens<span className="h-px flex-1 bg-primary/40" />
@@ -129,7 +129,7 @@ export function RotaDs() {
     <main className="h-dvh overflow-y-auto bg-background text-foreground">
       <div className="mx-auto max-w-5xl px-4 pt-[calc(1.5rem+env(safe-area-inset-top))] pb-16 md:px-6">
         <header className="flex items-center gap-3 pb-6">
-          <Button variant="ghost" size="icon" aria-label="Voltar" render={<Link to="/" />}><ArrowLeftIcon /></Button>
+          <Button variant="ghost" size="icon" aria-label="Voltar" nativeButton={false} render={<Link to="/" />}><ArrowLeftIcon /></Button>
           <div>
             <h1 className="text-xl font-semibold tracking-tight">{t.nome} DS <span className="font-mono text-sm text-muted-foreground">v{t.versao}</span></h1>
             <p className="text-sm text-muted-foreground">
@@ -144,8 +144,8 @@ export function RotaDs() {
             <Paleta nome="Escuro" cores={t.cor.escuro} tema="dark" />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs text-muted-foreground">Agentes (hash do nome):</span>
-            {t.cor.agentes.map((c) => <span key={c} title={c} className="size-6 rounded-full" style={{ background: c }} />)}
+            <span className="text-xs text-muted-foreground">Pessoas (pelo nome; o agente usa a de quem responde por ele):</span>
+            {t.cor.agentes.map((c, i) => <span key={c} title={`--agente-${i}`} className="size-6 rounded-[25%]" style={{ background: `var(--agente-${i})` }} />)}
           </div>
         </Secao>
 

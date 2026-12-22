@@ -5,7 +5,9 @@ import { defineConfig } from "vitest/config";
 
 // Em dev, a API do relay roda à parte (relay_server.py) e o Vite faz o proxy.
 const API = process.env.RELAY_DEV_API ?? "http://127.0.0.1:8790";
-const rotasApi = ["/agentes", "/eu"];
+const rotasApi = [
+  "/agentes", "/eu", "/status", "/busca", "/tarefas", "/etiquetas", "/sprints", "/reunioes", "/fatos", "/memoria", "/artefatos", "/fluxos", "/jira", "/arquivos",
+];
 // Rotas já migradas para o relay-api (Rust) e o LiveKit local (api/dev/livekit.yaml).
 const API_RS = process.env.RELAY_DEV_API_RS ?? "http://127.0.0.1:8791";
 const LIVEKIT = process.env.RELAY_DEV_LIVEKIT ?? "http://127.0.0.1:7880";

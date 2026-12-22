@@ -3,7 +3,7 @@ import { ArchiveIcon, ArchiveRestoreIcon, HashIcon, LockIcon, SettingsIcon, XIco
 import { useState, type FormEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -50,10 +50,6 @@ export function Canais({ espaco }: { espaco: Espaco }) {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><HashIcon className="size-4" /> {t.canais}</CardTitle>
-        <CardDescription>{t.canaisDescricao}</CardDescription>
-      </CardHeader>
       <CardContent className="grid gap-5">
         {espaco.papel !== "convidado" && (
           <form onSubmit={enviar} className="grid gap-3" noValidate>

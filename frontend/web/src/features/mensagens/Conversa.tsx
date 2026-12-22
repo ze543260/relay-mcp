@@ -110,8 +110,8 @@ export function Conversa(props: Props) {
     const novoDia = !anterior || diaDe(instanteDe(anterior)) !== diaDe(ms);
     if (novoDia) itens.push({ tipo: "data", rotulo: rotuloDia(ms), dia: diaDe(ms) });
     if (i === indiceNova) itens.push({ tipo: "divisor" });
-    const seguida = !novoDia && i !== indiceNova && !!anterior && anterior.de === m.de && m.de !== "relay"
-      && anterior.para === m.para && ms - instanteDe(anterior) < AGRUPA_MS;
+    const seguida = !novoDia && i !== indiceNova && !!anterior && anterior.de === m.de
+      && anterior.para === m.para && (m.de === "relay" || ms - instanteDe(anterior) < AGRUPA_MS);
     itens.push({ tipo: "msg", m, seguida });
     anterior = m;
   });
@@ -121,9 +121,9 @@ export function Conversa(props: Props) {
   const virtual = useVirtualizer({
     count: itens.length,
     getScrollElement: () => feed.current,
-    estimateSize: (i) => (itens[i]?.tipo === "divisor" ? 28 : 84),
+    estimateSize: (i) => (itens[i]?.tipo === "divisor" ? 28 : 64),
     overscan: 8,
-    gap: 12,
+    gap: 18,
     getItemKey: (i) => {
       const it = itens[i];
       if (!it) return i;
@@ -141,6 +141,10 @@ export function Conversa(props: Props) {
     if (presoNoFim.current && !document.hidden && ultimoId > 0) aoLer(ultimoId);
   }, [aoLer, ultimoId]);
 
+  // Depois de pular para um ponto: se a conversa cabe na tela não há rolagem, e sem rolagem o `onScroll` não avisa.
+  const medirFim = useRef(() => {});
+  const conferirFim = useCallback(() => { requestAnimationFrame(() => requestAnimationFrame(() => medirFim.current())); }, []);
+
   // Primeira carga: abre no divisor de não lidas; sem não lidas, no fim.
   useLayoutEffect(() => {
     if (posicionado.current || mensagens.length === 0) return;
@@ -150,6 +154,7 @@ export function Conversa(props: Props) {
       presoNoFim.current = false;
       setNoFim(false);
       virtual.scrollToIndex(idx, { align: "start" });
+      conferirFim();
     } else {
       irParaFim();
     }
@@ -177,10 +182,10 @@ export function Conversa(props: Props) {
       presoNoFim.current = false;
       setNoFim(false);
       virtual.scrollToIndex(idx, { align: "center" });
+      conferirFim();
       setDestaque(irPara);
       aoChegarEm?.();
-      const tempo = setTimeout(() => setDestaque(null), 2500);
-      return () => clearTimeout(tempo);
+      return;
     }
     if ((mensagens[0]?.id ?? 0) > irPara && temMais) {
       if (!carregandoAntigas) carregarAntigas();
@@ -189,6 +194,12 @@ export function Conversa(props: Props) {
       aoChegarEm?.();
     }
   }, [irPara, itens, mensagens, temMais, carregandoAntigas]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (destaque === null) return;
+    const tempo = setTimeout(() => setDestaque(null), 2500);
+    return () => clearTimeout(tempo);
+  }, [destaque]);
 
   // Alturas reais (Markdown, KaTeX) e o teclado do celular mudam o tamanho: mantém o fim.
   // Observa o conteúdo interno pelo próprio feed, que existe desde a montagem.
@@ -224,6 +235,8 @@ export function Conversa(props: Props) {
     if (fim) lerSeVisivel();
   }
 
+  useEffect(() => { medirFim.current = aoRolar; });
+
   // Leitor de tela anuncia só o que é pra mim: menção ou privada (sala movimentada não vira ruído).
   const ultima = mensagens.at(-1);
   const praMim = ultima && ultima.de !== eu && (ultima.para === eu || mencao.test(ultima.texto));
@@ -233,7 +246,7 @@ export function Conversa(props: Props) {
     <ApelidosContexto.Provider value={apelidos}>
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={feed} onScroll={aoRolar} role="log" aria-live="off" aria-label={t.rotulo} tabIndex={0}
-        className="flex-1 overflow-y-auto overscroll-contain px-3 py-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:p-6">
+        className="flex-1 overflow-y-auto overscroll-contain px-4 py-5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset md:px-6 md:py-5">
         <div className="mb-3 flex min-h-px justify-center text-xs text-muted-foreground">
           {temMais ? (
             <Button variant="outline" size="sm" className="rounded-full" disabled={carregandoAntigas} onClick={carregarAntigas}>
@@ -245,7 +258,7 @@ export function Conversa(props: Props) {
           <div className="grid gap-4" aria-label={t.carregandoMensagens}>
             {[60, 85, 40].map((w) => (
               <div key={w} className="flex gap-3">
-                <Skeleton className="size-8 rounded-full" />
+                <Skeleton className="size-9 rounded-full" />
                 <div className="grid flex-1 gap-2">
                   <Skeleton className="h-3 w-28" />
                   <Skeleton className="h-12" style={{ width: `${w}%` }} />
@@ -265,15 +278,15 @@ export function Conversa(props: Props) {
               if (!it) return null;
               return (
                 <div key={v.key} data-index={v.index} ref={virtual.measureElement}
-                  className={cn("absolute top-0 left-0 w-full rounded-xl transition-shadow duration-500",
+                  className={cn("absolute top-0 left-0 isolate w-full max-w-[760px] rounded-lg transition-shadow duration-500",
                     it.tipo === "msg" && it.m.id === destaque && "ring-2 ring-primary ring-offset-4 ring-offset-background motion-safe:animate-[destaque_1s_var(--mov-curva)]")}
                   style={{ transform: `translateY(${v.start}px)` }}>
                   {it.tipo === "data" ? (
-                    <div role="separator" aria-label={it.rotulo} className="flex items-center gap-3 py-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                    <div role="separator" aria-label={it.rotulo} className="flex max-w-[760px] items-center gap-3 py-1 text-xs font-medium text-muted-foreground">
                       <span className="h-px flex-1 bg-border" />{it.rotulo}<span className="h-px flex-1 bg-border" />
                     </div>
                   ) : it.tipo === "divisor" ? (
-                    <div role="separator" aria-label={t.novas} className="flex items-center gap-3 text-xs font-medium text-primary motion-safe:animate-[surge_var(--mov-padrao)_var(--mov-curva)]">
+                    <div role="separator" aria-label={t.novas} className="flex max-w-[760px] items-center gap-3 text-xs font-medium text-primary motion-safe:animate-[surge_var(--mov-padrao)_var(--mov-curva)]">
                       <span className="h-px flex-1 bg-primary/40" />{t.novas}<span className="h-px flex-1 bg-primary/40" />
                     </div>
                   ) : it.tipo === "msg" ? (
