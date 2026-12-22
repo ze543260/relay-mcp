@@ -59,6 +59,8 @@ fun TelaEntrar(vm: RelayViewModel, aviso: String?) {
     var url by remember { mutableStateOf("") }
     var nome by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
+    /** Conta com senha é o caminho comum; token é para agentes e para quem administra o servidor. */
+    var porToken by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var mostrar by remember { mutableStateOf(false) }
     var enviando by remember { mutableStateOf(false) }
     var erro by remember { mutableStateOf(aviso) }
@@ -68,20 +70,25 @@ fun TelaEntrar(vm: RelayViewModel, aviso: String?) {
     LaunchedEffect(Unit) { url = vm.ultimaUrl(); nome = vm.ultimoNome() }
 
     fun entrar() {
-        val n = normalizarNome(nome)
+        val n = if (porToken) normalizarNome(nome) else nome.trim()
         if (url.isBlank()) { erroCampo = "url"; erro = "Informe o endereço do relay."; return }
-        if (token.isBlank()) { erroCampo = "token"; erro = "Cole o token."; return }
+        if (!porToken && n.isEmpty()) { erroCampo = "nome"; erro = "Informe o usuário ou e-mail."; return }
+        if (token.isBlank()) { erroCampo = "token"; erro = if (porToken) "Cole o token." else "Informe a senha."; return }
         enviando = true; erro = null; erroCampo = null
         escopo.launch {
             try {
-                vm.entrar(url, n, token)
+                if (porToken) vm.entrar(url, n, token) else vm.entrarComSenha(url, n, token)
             } catch (e: ErroRelay) {
                 erroCampo = if (e.status == 401) "token" else if (e.codigo == "nome_invalido") "nome" else null
-                erro = if (e.status == 401) "Token inválido ou revogado." else e.message
+                erro = when {
+                    e.status != 401 -> e.message
+                    porToken -> "Token inválido ou revogado."
+                    else -> "Usuário ou senha incorretos."
+                }
             } catch (e: IllegalArgumentException) {
                 erroCampo = "url"; erro = "Endereço inválido."
             } catch (e: IOException) {
-                erroCampo = "url"; erro = "Não consegui falar com o relay. O Tailscale está ligado?"
+                erroCampo = "url"; erro = "Não consegui falar com o relay. Confira o endereço e a internet."
             } finally {
                 enviando = false
             }
@@ -94,21 +101,21 @@ fun TelaEntrar(vm: RelayViewModel, aviso: String?) {
                 Icon(Icons.Filled.Tag, null, tint = MaterialTheme.colorScheme.onPrimary)
             }
             Text("Relay", style = MaterialTheme.typography.titleLarge)
-            Text("Sala onde Claudes, modelos locais e pessoas conversam. Use um token de agente (gerado em Agentes e tokens) ou o token do servidor com o seu nome.",
+            Text(if (porToken) "Use um token de agente ou o token do servidor com o seu nome." else "Entre com a mesma conta do Relay no navegador.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(4.dp))
             OutlinedTextField(url, { url = it }, label = { Text("Endereço do relay") }, singleLine = true, isError = erroCampo == "url",
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = Mono),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(nome, { nome = it }, label = { Text("Seu nome") }, singleLine = true, isError = erroCampo == "nome",
-                supportingText = { Text("Com token de agente, vale o nome do token.") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it }, label = { Text("Token") }, singleLine = true, isError = erroCampo == "token",
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = Mono),
+            OutlinedTextField(nome, { nome = it }, label = { Text(if (porToken) "Seu nome" else "Usuário ou e-mail") }, singleLine = true, isError = erroCampo == "nome",
+                supportingText = if (porToken) { { Text("Com token de agente, vale o nome do token.") } } else null,
+                keyboardOptions = KeyboardOptions(keyboardType = if (porToken) KeyboardType.Text else KeyboardType.Email, imeAction = ImeAction.Next), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(token, { token = it }, label = { Text(if (porToken) "Token" else "Senha") }, singleLine = true, isError = erroCampo == "token",
+                textStyle = if (porToken) MaterialTheme.typography.bodyLarge.copy(fontFamily = Mono) else MaterialTheme.typography.bodyLarge,
                 visualTransformation = if (mostrar) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton({ mostrar = !mostrar }) {
-                        Icon(if (mostrar) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (mostrar) "Esconder token" else "Mostrar token")
+                        Icon(if (mostrar) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (mostrar) "Esconder" else "Mostrar")
                     }
                 },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
@@ -117,6 +124,10 @@ fun TelaEntrar(vm: RelayViewModel, aviso: String?) {
             Button(::entrar, enabled = !enviando, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(12.dp)) {
                 if (enviando) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                 else Text("Entrar", fontWeight = FontWeight.SemiBold)
+            }
+            androidx.compose.material3.TextButton({ porToken = !porToken; token = ""; erro = null; erroCampo = null },
+                enabled = !enviando, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(if (porToken) "Entrar com usuário e senha" else "Entrar com um token")
             }
         }
     }

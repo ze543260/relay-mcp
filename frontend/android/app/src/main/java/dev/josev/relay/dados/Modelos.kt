@@ -31,6 +31,49 @@ data class Sala(
     /** Servidor novo: contagem do ponto de vista de quem pede. */
     @SerialName("nao_lidas") val naoLidas: Int? = null,
     val mencoes: Int? = null,
+    /** Do canal (servidor novo): nome sem o espaço na frente, espaço e tipo. */
+    val titulo: String? = null,
+    val espaco: String? = null,
+    val tipo: String? = null,
+    val arquivada: Boolean = false,
+    /** Canal de reunião: sala de origem e dados da reunião. */
+    val pai: String? = null,
+    val reuniao: ReuniaoResumo? = null,
+)
+
+@Serializable
+data class ReuniaoResumo(val id: Long, val titulo: String = "", val estado: String = "aberta")
+
+/** Espaço da equipe dona do servidor: os canais dele não levam o espaço no nome. */
+const val ESPACO_PADRAO = "equipe"
+
+@Serializable
+data class Espaco(val id: String, val nome: String, val papel: String = "membro")
+
+@Serializable
+data class Canal(
+    /** Chave usada em `sala` (`acme.geral`). */
+    val nome: String,
+    val titulo: String,
+    val espaco: String,
+    val tipo: String = "publico",
+    @SerialName("arquivado_em") val arquivadoEm: String? = null,
+    /** false: canal privado que o admin do espaço só sabe que existe. */
+    val legivel: Boolean = true,
+)
+
+// --- Chamadas (relay-api + LiveKit) ----------------------------------------
+
+@Serializable
+data class SalaEmChamada(val sala: String, val participantes: Int = 0)
+
+@Serializable
+data class EntradaChamada(
+    /** Absoluta (wss://…) ou relativa ao relay (/lk). */
+    val url: String,
+    val token: String,
+    val sala: String,
+    val identidade: String,
 )
 
 @Serializable

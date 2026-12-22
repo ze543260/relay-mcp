@@ -33,6 +33,12 @@ export const textosChamada = {
   modoSomAviso: "Alta qualidade é para música ou instrumento: sem cancelamento de eco nem supressão de ruído. Use fone.",
   compartilharTela: "Compartilhar tela",
   pararTela: "Parar de compartilhar",
+  telaNoCelular: {
+    android: "O navegador do celular não consegue capturar a tela. Pelo app do Relay dá: a chamada passa para ele e continua de onde está.",
+    ios: "O navegador do iPhone e do iPad não consegue capturar a tela, e o app do Relay só existe para Android. Para mostrar uma tela, entre na chamada pelo computador.",
+    abrir: "Abrir no app",
+    baixar: "Baixar o app",
+  },
   qualidadeTela: "Qualidade da tela",
   qualidadeTelaProxima: "Muda no próximo compartilhamento",
   qualidades: {
@@ -71,5 +77,6 @@ export const textosChamada = {
     indisponivel: "As chamadas estão indisponíveis agora. Tente de novo em instantes.",
     conexao: "Não deu para conectar na chamada. Confira a rede e tente de novo.",
     caiu: "A chamada caiu.",
+    outroAparelho: "Você entrou nesta chamada por outro aparelho.",
   },
 } as const;

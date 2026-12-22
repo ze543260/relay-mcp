@@ -14,12 +14,14 @@ import { FotoPerfil } from "@/features/perfil/FotoPerfil";
 import { corDe, ehIa, siglaDe } from "@/shared/lib/formato";
 import { semServicoDeChamadas, useChamada } from "./api";
 import {
-  alternarCamera, alternarMicrofone, alternarTela, definirModoSom, definirQualidadeCamera, definirVolume, entrarNaChamada, liberarSom, podeCompartilharTela, sairDaChamada, useEstadoChamada,
+  alternarCamera, alternarMicrofone, alternarTela, definirModoSom, definirQualidadeCamera, definirVolume, entrarNaChamada, liberarSom, sairDaChamada, useEstadoChamada,
   type PessoaNaChamada, type TelaCompartilhada,
 } from "./estado";
 import {
   definirQualidadeTela, ehModoSom, ehQualidadeCamera, ehQualidadeTela, QUALIDADES_CAMERA, QUALIDADES_TELA, useModoSom, useQualidadeCamera, useQualidadeTela,
 } from "./qualidade";
+import { modoTela } from "./telaNoCelular";
+import { TelaPeloApp } from "./TelaPeloApp";
 import { textosChamada as t } from "./textos";
 import { useVolume, VOLUME_PADRAO } from "./volumes";
 import { BotaoTranscricao, FaixaTranscricao } from "./Transcricao";
@@ -133,6 +135,12 @@ function Pessoa({ p }: { p: PessoaNaChamada }) {
   );
 }
 
+/** O iPhone não tem requestFullscreen: só o vídeo abre no player dele. */
+function telaCheia(el: HTMLVideoElement & { webkitEnterFullscreen?: () => void }) {
+  if (el.requestFullscreen) void el.requestFullscreen().catch(() => undefined);
+  else el.webkitEnterFullscreen?.();
+}
+
 /** Vídeo de uma trilha (tela ou câmera) com legenda e botão de tela cheia. */
 function Video({ video, rotulo, tipo, minha }: {
   video: TelaCompartilhada; rotulo: string; tipo: "tela" | "camera"; minha: boolean;
@@ -154,8 +162,9 @@ function Video({ video, rotulo, tipo, minha }: {
           tipo === "camera" && minha && "-scale-x-100")} />
       <figcaption className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate rounded-md bg-black/60 px-2 py-0.5 text-xs text-white">{rotulo}</figcaption>
       <Button variant="secondary" size="icon" aria-label={t.telaCheia} title={t.telaCheia}
-        className="absolute top-2 right-2 size-8 opacity-0 transition-opacity group-hover/video:opacity-100 focus-visible:opacity-100"
-        onClick={() => void ref.current?.requestFullscreen?.()}>
+        // Sem mouse não há "passar por cima": no toque o botão fica sempre à vista.
+        className="absolute top-2 right-2 size-11 transition-opacity focus-visible:opacity-100 md:size-8 pointer-fine:opacity-0 pointer-fine:group-hover/video:opacity-100"
+        onClick={() => ref.current && telaCheia(ref.current)}>
         <Maximize2Icon />
       </Button>
     </figure>
@@ -263,6 +272,7 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
   const navegar = useNavigate();
   if (ch.fase === "ociosa" || !ch.sala) return null;
   const sala = ch.sala;
+  const captura = modoTela();
   const status = ch.fase === "conectando" ? t.conectando : ch.fase === "reconectando" ? t.reconectando : t.pessoas(ch.pessoas.length);
   const eu = ch.pessoas.find((p) => p.eu)?.identidade;
   // As dos outros primeiro e grandes; a sua por último, em miniatura, para conferir o que está indo.
@@ -286,7 +296,7 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
         <ul className="flex -space-x-1.5" aria-label={t.pessoas(ch.pessoas.length)}>
           {ch.pessoas.map((p) => <Pessoa key={p.identidade} p={p} />)}
         </ul>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {ch.somBloqueado && (
             <Button size="sm" onClick={() => void liberarSom()} title={t.somBloqueado}><Volume2Icon /> {t.ativarSom}</Button>
           )}
@@ -304,7 +314,8 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
             {ch.camera ? <VideoIcon /> : <VideoOffIcon />}
           </Button>
           <SeletorCamera />
-          {podeCompartilharTela() && (
+          {(captura === "app" || captura === "ios") && <TelaPeloApp sala={sala} modo={captura} desligado={ch.fase !== "conectada"} />}
+          {captura === "navegador" && (
             <Button variant={ch.compartilhando ? "default" : "outline"} size="icon" className="size-11 md:size-8"
               disabled={ch.fase !== "conectada"} aria-pressed={ch.compartilhando}
               aria-label={ch.compartilhando ? t.pararTela : t.compartilharTela} title={ch.compartilhando ? t.pararTela : t.compartilharTela}
@@ -312,7 +323,7 @@ export function FaixaChamada({ salaAtual }: { salaAtual: string }) {
               {ch.compartilhando ? <MonitorOffIcon /> : <MonitorUpIcon />}
             </Button>
           )}
-          {podeCompartilharTela() && <SeletorQualidade compartilhando={ch.compartilhando} />}
+          {captura === "navegador" && <SeletorQualidade compartilhando={ch.compartilhando} />}
           <BotaoTranscricao />
           <Button variant="destructive" size="icon" className="size-11 md:size-8" aria-label={t.sair} title={t.sair}
             onClick={() => void sairDaChamada()}>
