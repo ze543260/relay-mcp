@@ -1,5 +1,5 @@
 import {
-  BrainIcon, CalendarClockIcon, CheckCheckIcon, CheckIcon, EllipsisIcon, FileCodeIcon, FlagIcon, InfoIcon, SquareCheckIcon, TicketIcon, WorkflowIcon,
+  BrainIcon, CalendarClockIcon, CheckCheckIcon, CheckIcon, EllipsisIcon, FileCodeIcon, FlagIcon, InfoIcon, PhoneIcon, SquareCheckIcon, TicketIcon, WorkflowIcon,
   type LucideIcon,
 } from "lucide-react";
 import { lazy, memo, Suspense, useContext, useState } from "react";
@@ -53,7 +53,7 @@ interface Props {
 }
 
 const ICONES_EVENTO: [RegExp, LucideIcon][] = [
-  [/^(📋|🔁|✅)/u, SquareCheckIcon], [/^(🗓|➡|✔|⏰)/u, CalendarClockIcon], [/^🎫/u, TicketIcon],
+  [/^(📋|🔁|✅)/u, SquareCheckIcon], [/^(🗓|➡|✔|⏰)/u, CalendarClockIcon], [/^🎫/u, TicketIcon], [/^📞/u, PhoneIcon],
   [/^(🧠|🔗)/u, BrainIcon], [/^(🧩|⌛)/u, WorkflowIcon], [/^🏁/u, FlagIcon],
 ];
 
@@ -129,11 +129,11 @@ export const Mensagem = memo(function Mensagem(props: Props) {
         : <AvatarPessoa nome={m.de} />}
       <div className="min-w-0 flex-1">
         {seguida ? <span className="sr-only">{apelido ?? m.de}</span> : (
-          <div className="flex flex-wrap items-baseline gap-x-2 pr-9 text-xs text-muted-foreground">
+          <div className="flex items-baseline gap-x-2 pr-9 text-xs whitespace-nowrap text-muted-foreground">
             <button type="button" onClick={() => abrirPerfil(m.de)} aria-label={textos.perfil.abrir(apelido ?? m.de)}
               className="rounded-sm text-[15px] leading-5 font-semibold text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring md:text-sm">{apelido ?? m.de}</button>
             {apelido && <span className="font-mono text-[11px]">{m.de}</span>}
-            {dono && <span>{textos.resumo.agenteDe(dono)}</span>}
+            {dono && <span className="min-w-0 truncate">{textos.resumo.agenteDe(dono)}</span>}
             {m.para && <span className="text-primary">→ {m.para}</span>}
             <time dateTime={new Date(ms).toISOString()} className="tabular-nums">{horaDe(ms)}</time>
             {situacao}

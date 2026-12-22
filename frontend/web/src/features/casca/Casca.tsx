@@ -16,6 +16,7 @@ import { useAvisos } from "@/shared/lib/avisos";
 import { textos } from "@/shared/lib/textos";
 import { CascaContexto, type CascaApp } from "./contexto";
 import { NavCelular } from "./NavCelular";
+import { FaixaChamada } from "@/features/chamadas/Minimizada";
 import { useNovidades } from "./useNovidades";
 
 // cmdk + Dialog e o painel de perfil só quando usados.
@@ -112,7 +113,7 @@ export function Casca() {
             <BarraLateral />
             <SidebarInset className="group/sala min-h-0 min-w-0">
               <Outlet />
-              {sala === null && <NavCelular />}
+              {sala === null && <><FaixaChamada /><NavCelular /></>}
             </SidebarInset>
             {paletaUsada && (
               <Suspense fallback={null}>

@@ -8,7 +8,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAgentes } from "@/features/agentes/useAgentes";
 import { useSessao } from "@/features/auth/sessao";
 import { useCasca } from "@/features/casca/contexto";
-import { FaixaChamada } from "@/features/chamadas/Chamada";
 import type { Status } from "@/features/equipe/api";
 import { formatarPrazo } from "@/features/equipe/prazo";
 import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
@@ -52,7 +51,6 @@ export function RotaInicio() {
   const titulo = ver === "tarefas" ? tc.tarefas : ver === "canais" ? tc.canais : tc.inicio;
   return (
     <>
-      <FaixaChamada salaAtual="" />
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto grid w-full max-w-[1180px] grid-cols-[minmax(0,1fr)] gap-6 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-8 md:gap-8 md:px-10 md:pt-8 md:pb-12">
           <header className="flex items-center gap-3">

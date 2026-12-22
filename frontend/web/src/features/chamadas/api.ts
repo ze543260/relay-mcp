@@ -30,9 +30,10 @@ const caminho = (sala: string) => `/chamadas/${encodeURIComponent(sala)}`;
 
 export const semServicoDeChamadas = (e: unknown): boolean => e instanceof ErroApi && e.status === 404 && e.codigo === "rota";
 
-export function useChamada(sala: string) {
+export function useChamada(sala: string, ativo = true) {
   return useQuery({
     queryKey: ["chamada", sala],
+    enabled: ativo,
     queryFn: ({ signal }) => api<Chamada>(caminho(sala), { sinal: signal }),
     // Quem está na chamada muda devagar; o aviso de início chega pela conversa (SSE).
     refetchInterval: (q) => (semServicoDeChamadas(q.state.error) ? false : 10_000),

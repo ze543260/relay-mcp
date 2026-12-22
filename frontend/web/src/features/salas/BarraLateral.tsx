@@ -5,6 +5,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarRail } fr
 import { useAgentes } from "@/features/agentes/useAgentes";
 import { useSessao } from "@/features/auth/sessao";
 import { useCasca } from "@/features/casca/contexto";
+import { CartaoChamada } from "@/features/chamadas/Minimizada";
 import { useMembrosEspaco } from "@/features/espacos/api";
 import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { useIdentidades } from "@/features/identidade/identidade";
@@ -103,6 +104,7 @@ export function BarraLateral() {
         </section>
         <AgentesAgora />
       </SidebarContent>
+      <CartaoChamada />
       <SidebarFooter className="mx-3 flex-row items-center gap-1 border-t px-0 py-2 group-data-[collapsible=icon]:mx-2">
         <MenuUsuario lado="top" gatilho={
           <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-muted data-popup-open:bg-muted group-data-[collapsible=icon]:px-0" />

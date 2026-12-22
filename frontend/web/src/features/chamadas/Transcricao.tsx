@@ -4,11 +4,12 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { textos } from "@/shared/lib/textos";
 import { alternarTranscricao } from "./api";
+import { classeControle, RotuloControle } from "./Controles";
 import { useEstadoChamada } from "./estado";
 import { textosChamada } from "./textos";
 
@@ -30,8 +31,8 @@ function useAlternar(sala: string | null) {
   return { enviando, alternar };
 }
 
-/** Botão na faixa da chamada: liga (com confirmação) ou para a transcrição. */
-export function BotaoTranscricao() {
+/** Liga (com confirmação) ou para a transcrição. `compacto`: só o ícone, no topo do celular. */
+export function BotaoTranscricao({ compacto }: { compacto?: boolean }) {
   const ch = useEstadoChamada();
   const { enviando, alternar } = useAlternar(ch.sala);
   const [confirmando, setConfirmando] = useState(false);
@@ -39,11 +40,12 @@ export function BotaoTranscricao() {
   const rotulo = ligada ? t.parar : t.ligar;
   return (
     <>
-      <Button variant={ligada ? "default" : "outline"} size="icon" className="size-11 md:size-8"
-        disabled={ch.fase !== "conectada" || enviando} aria-pressed={ligada} aria-label={rotulo} title={rotulo}
+      <button type="button" disabled={ch.fase !== "conectada" || enviando} aria-pressed={ligada} aria-label={rotulo} title={rotulo}
+        className={compacto ? cn("grid size-11 place-items-center rounded-lg transition-colors disabled:opacity-50 [&>svg]:size-5", ligada ? "text-primary" : "text-muted-foreground") : classeControle(ligada ? "ativo" : "normal")}
         onClick={() => (ligada ? void alternar(false) : setConfirmando(true))}>
-        {enviando ? <LoaderIcon className="animate-spin" /> : ligada ? <CaptionsOffIcon /> : <CaptionsIcon />}
-      </Button>
+        {enviando ? <LoaderIcon aria-hidden className="animate-spin" /> : ligada ? <CaptionsOffIcon aria-hidden /> : <CaptionsIcon aria-hidden />}
+        {!compacto && <RotuloControle curto={t.ligarCurto}>{ligada ? t.parar : t.ligarCurto}</RotuloControle>}
+      </button>
       <AlertDialog open={confirmando} onOpenChange={setConfirmando}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -60,25 +62,17 @@ export function BotaoTranscricao() {
   );
 }
 
-/** Aviso para todos na chamada enquanto a transcrição está ligada, com o botão de parar à mão. */
+/** Aviso para todos na chamada enquanto a transcrição está ligada. Parar fica nos controles, à vista de todos. */
 export function FaixaTranscricao() {
-  const ch = useEstadoChamada();
-  const { enviando, alternar } = useAlternar(ch.sala);
-  if (!ch.transcricao) return null;
-  const hora = ch.transcricao.desde
-    ? new Date(ch.transcricao.desde * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+  const { transcricao } = useEstadoChamada();
+  if (!transcricao) return null;
+  const hora = transcricao.desde
+    ? new Date(transcricao.desde * 1000).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
     : "";
   return (
-    <div role="status" aria-live="polite"
-      className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-[13px]">
+    <p role="status" className="flex flex-none items-center gap-3 rounded-xl border border-destructive bg-card px-3.5 py-2 text-[13px] md:text-sm">
       <span aria-hidden className="size-2.5 flex-none rounded-full bg-destructive motion-safe:animate-pulse" />
-      <span className="min-w-0 flex-1">
-        <b className="font-semibold">{t.aviso(ch.transcricao.por || "alguém", hora)}</b>{" "}
-        <span className="text-muted-foreground">{t.detalhe}</span>
-      </span>
-      <Button size="sm" variant="outline" disabled={enviando} onClick={() => void alternar(false)}>
-        {enviando ? <LoaderIcon className="animate-spin" /> : <CaptionsOffIcon />}{t.parar}
-      </Button>
-    </div>
+      <span className="min-w-0"><b className="font-semibold">{t.aviso(transcricao.por || "alguém", hora)}</b> <span className="text-muted-foreground">{t.detalhe}</span></span>
+    </p>
   );
 }
