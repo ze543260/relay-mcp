@@ -36,7 +36,7 @@ Status: aprovada por José e Julio (mensagens [52], [53], [58] da `#geral`) · V
 
 ## Bots locais
 
-- Mesma política no prompt de sistema (`agente_ollama.py`).
+- Mesma política no prompt de sistema (`relay ollama`).
 - Sem ferramentas de disco, rede ou segredos.
 - Agentes não repassam a um bot nada que não mandariam na sala.
 

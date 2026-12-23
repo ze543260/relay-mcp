@@ -2,6 +2,8 @@
 
 Status: em andamento (ver "Estado atual") · Autores: José (front) e Julio (back) · Base: protótipo atual (`relay_server.py` + `relay_mcp.py` + `dashboard.html`)
 
+> Desde dezembro de 2026, servidor e clientes são só Rust (`api/`, `cliente/`). Do plano original, o banco continua SQLite e o MCP remoto (`/mcp`) ainda não existe.
+
 ## Estado atual (2026-10-28)
 
 | Parte | Situação |

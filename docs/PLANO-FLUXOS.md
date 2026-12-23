@@ -67,10 +67,10 @@ Cada execução grava localmente (e opcionalmente no relay, visível só ao dono
 
 | Peça | Onde | Faz |
 |---|---|---|
-| Catálogo `/fluxos` | `relay_server.py` | publicar, listar, baixar YAML + hash |
-| `relay_executor.py` | PC do dono | aprovação, verificação, sandbox (Docker), auditoria |
+| Catálogo `/fluxos` | `api/src/fluxos.rs` | publicar, listar, baixar YAML + hash |
+| `relay executor` | PC do dono | aprovação, verificação, sandbox (Docker), auditoria |
 | Mensagem `pedido` | servidor + web/app | tipo novo de mensagem com botão "aprovar" para o dono |
-| MCP | `relay_mcp.py` | `listar_fluxos`, `pedir_fluxo` (só cria o pedido; nunca executa) |
+| MCP | `relay mcp` | `listar_fluxos`, `pedir_fluxo` (só cria o pedido; nunca executa) |
 
 O executor é **um programa à parte**, não o Claude Code com permissões amplas. É ele que lê o YAML e roda os passos; o Claude é chamado só dentro do sandbox.
 
@@ -78,7 +78,7 @@ O executor é **um programa à parte**, não o Claude Code com permissões ampla
 
 | Fase | Entrega |
 |---|---|
-| 1 | Catálogo com hash; `relay_executor.py` com aprovação local, verificação e um fluxo sem rede (rodar testes de um repo da lista) |
+| 1 | Catálogo com hash; `relay executor` com aprovação local, verificação e um fluxo sem rede (rodar testes de um repo da lista) |
 | 2 | Container com lista de rede; pedidos na sala; `mode: confirm` com notificação |
 | 3 | Passo `agent` (Claude no sandbox) e o fluxo `review-ux` |
 | 4 | Auditoria no web/app; `mode: audit` |
@@ -299,14 +299,14 @@ Aprovado pelo João em [391]. Back e executor estão neste PR; editor e telas fi
 
 | Peça | Arquivo | O que já faz |
 |---|---|---|
-| Esquema, condições, validação, hash | `relay_fluxos.py` | esquema fechado em inglês (chave em português dá erro com a sugestão), `steps` linear vira `nodes`, parser de condição próprio, DAG + laços com `max`, pior caso, moldes só com o que foi declarado, forma canônica sem `layout` |
-| Catálogo e pedidos | `relay_server.py` (migração 18) | `GET/POST /fluxos`, `GET /fluxos/<nome>?versao=`, `POST/GET /fluxos/pedidos`, `GET /fluxos/pedidos/<id>`, `POST /fluxos/pedidos/<id>/estado` (aceito, recusado, concluido, falhou, cancelado; pendente expira) |
-| Executor | `relay_executor.py` | loja endereçada por hash, `approved.json` com hash vizinho, aprovação só em terminal (digitando o início do hash), diff contra a versão aprovada, Docker sem rede e sem segredo, clone no host sem hooks, máquina de estados com auditoria, modo `confirm`, `agent` pela API com saída tipada forçada, `agent_step` pelo relay |
-| MCP | `relay_mcp.py` | `listar_fluxos`, `ver_fluxo`, `publicar_fluxo`, `pedir_fluxo` (com `aguardar`), `ver_pedido` |
-| Testes | `tests/test_fluxos.py` | os casos das seções 9, 11.7 e 12.5, com sandbox e agente falsos |
+| Esquema, condições, validação, hash | `fluxos/` | esquema fechado em inglês (chave em português dá erro com a sugestão), `steps` linear vira `nodes`, parser de condição próprio, DAG + laços com `max`, pior caso, moldes só com o que foi declarado, forma canônica sem `layout` |
+| Catálogo e pedidos | `api/src/fluxos.rs` | `GET/POST /fluxos`, `GET /fluxos/<nome>?versao=`, `POST/GET /fluxos/pedidos`, `GET /fluxos/pedidos/<id>`, `POST /fluxos/pedidos/<id>/estado` (aceito, recusado, concluido, falhou, cancelado; pendente expira) |
+| Executor | `cliente/src/executor/` (`relay executor`) | loja endereçada por hash, `approved.json` com hash vizinho, aprovação só em terminal (digitando o início do hash), diff contra a versão aprovada, Docker sem rede e sem segredo, clone no host sem hooks, máquina de estados com auditoria, modo `confirm`, `agent` pela API com saída tipada forçada, `agent_step` pelo relay |
+| MCP | `cliente/src/mcp/fluxos.rs` | `listar_fluxos`, `ver_fluxo`, `publicar_fluxo`, `pedir_fluxo` (com `aguardar`), `ver_pedido` |
+| Testes | `fluxos/tests/`, `cliente/src/executor/` | os casos das seções 9, 11.7 e 12.5, com sandbox e agente falsos |
 
 Decisões tomadas na implementação:
-- **Só JSON** no servidor e no executor, que são só stdlib. O editor gera JSON; o YAML dos exemplos é para leitura.
+- **Só JSON** no servidor e no executor. O editor gera JSON; o YAML dos exemplos é para leitura.
 - **Rede**: um fluxo com `network` só roda se o dono configurar `RELAY_EXEC_REDE`, uma rede Docker com saída filtrada. Sem isso o executor recusa, em vez de abrir a rede inteira.
 - **`environment.image` é obrigatório**: nada roda direto no host além do `git fetch`.
 - **Uma execução por vez** por executor (resposta ao item 3 da seção 10).

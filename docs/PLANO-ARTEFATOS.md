@@ -8,7 +8,7 @@ Um canal de planejamento (ex.: `#front.planejamento`) produz **artefatos**: docu
 
 Tipos: **markdown** (plano, spec, ADR), **mermaid** (fluxo, arquitetura), **html** (mockup, protótipo clicável), **svg** (ícone, diagrama).
 
-## 2. Modelo (migração 13 do `relay_server.py`; o `api/` em Rust segue o contrato)
+## 2. Modelo (migração 13, em `api/src/esquema_base.rs`)
 
 ```sql
 CREATE TABLE artefato (
