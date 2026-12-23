@@ -1,0 +1,22 @@
+# O escriba fica fora do workspace e demora para compilar (traz o WebRTC inteiro): só testa quando ele muda.
+name: Escriba
+on:
+  pull_request:
+    paths: [transcricao/**, .github/workflows/escriba.yml]
+  push:
+    branches: [main]
+    paths: [transcricao/**, .github/workflows/escriba.yml]
+permissions:
+  contents: read
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    container: rust:1.97-slim-trixie # a mesma base do Dockerfile
+    defaults: { run: { working-directory: transcricao } }
+    env: { CXX: clang++-22 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update -q && apt-get install -yq --no-install-recommends clang-22 libglib2.0-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: transcricao }
+      - run: cargo test --locked
