@@ -14,36 +14,43 @@ concurrency:
 jobs:
   compilar:
     strategy:
+      fail-fast: false
       matrix:
         include:
           # musl: um binário só para qualquer distribuição.
-          - { nome: relay-linux-x86_64, so: ubuntu-latest, alvo: x86_64-unknown-linux-musl }
-          - { nome: relay-linux-arm64, so: ubuntu-24.04-arm, alvo: aarch64-unknown-linux-musl }
-          - { nome: relay-macos-arm64, so: macos-latest, alvo: aarch64-apple-darwin }
-          - { nome: relay-macos-x86_64, so: macos-latest, alvo: x86_64-apple-darwin }
-          - { nome: relay-windows-x86_64.exe, so: windows-latest, alvo: x86_64-pc-windows-msvc }
+          - { so: ubuntu-latest, binarios: relay-linux-x86_64=x86_64-unknown-linux-musl }
+          - { so: ubuntu-24.04-arm, binarios: relay-linux-arm64=aarch64-unknown-linux-musl }
+          # Os dois na mesma máquina: as de macOS são poucas, e o job pode ficar sem nenhuma.
+          - { so: macos-latest, binarios: relay-macos-arm64=aarch64-apple-darwin relay-macos-x86_64=x86_64-apple-darwin }
+          - { so: windows-latest, binarios: relay-windows-x86_64.exe=x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.so }}
     defaults: { run: { shell: bash } }
+    env:
+      BINARIOS: ${{ matrix.binarios }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "${{ matrix.alvo }}" }
       - uses: Swatinem/rust-cache@v2
-        with: { key: "${{ matrix.alvo }}" }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
-      - run: cargo build --release --locked -p relay --target ${{ matrix.alvo }}
       - run: |
           mkdir pronto
-          cp target/${{ matrix.alvo }}/release/relay${{ runner.os == 'Windows' && '.exe' || '' }} pronto/${{ matrix.nome }}
-          file pronto/${{ matrix.nome }}
-      - if: matrix.alvo != 'x86_64-apple-darwin'
-        run: pronto/${{ matrix.nome }} --version
+          for b in $BINARIOS; do
+            nome=${b%%=*} alvo=${b#*=}
+            rustup target add "$alvo"
+            cargo build --release --locked -p relay --target "$alvo"
+            case $nome in *.exe) exe=.exe ;; *) exe= ;; esac
+            cp "target/$alvo/release/relay$exe" "pronto/$nome"
+            file "pronto/$nome"
+            # O Mac ARM não roda o binário do Intel.
+            [ "$alvo" = x86_64-apple-darwin ] || "pronto/$nome" --version
+          done
       - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.nome }}", path: "pronto/${{ matrix.nome }}", if-no-files-found: error }
+        with: { name: "${{ matrix.so }}", path: pronto, if-no-files-found: error }
   publicar:
     needs: compilar
-    if: github.repository == 'ze543260/relay-mcp' && github.ref == 'refs/heads/main'
+    # Publica o que compilou: um sistema que falhou (ou ficou sem máquina no GitHub) mantém o binário anterior.
+    if: ${{ !cancelled() && github.repository == 'ze543260/relay-mcp' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
