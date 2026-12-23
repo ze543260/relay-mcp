@@ -1,4 +1,4 @@
-//! Identidade, igual à do relay_server.py: lê as mesmas tabelas (`agente`, `sessao`) do mesmo relay.sqlite.
+//! Identidade: tabelas `agente` e `sessao`.
 //! Token mestre (RELAY_TOKEN), token pessoal (`rly_…`, guardado como sha256) ou cookie `relay_sessao`
 //! (escrita exige `X-Relay: 1` contra CSRF).
 
@@ -44,12 +44,12 @@ fn so_permitidos(s: &str, max: usize) -> bool {
     (1..=max).contains(&n) && s.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-/// Mesmo padrão do Python: `^[\w.-]{1,32}$`.
+/// `^[\w.-]{1,32}$`
 pub fn nome_valido(s: &str) -> bool {
     so_permitidos(s, 32)
 }
 
-/// Mesmo padrão do Python: `^[\w.-]{1,64}$`.
+/// `^[\w.-]{1,64}$`
 pub fn sala_valida(s: &str) -> bool {
     so_permitidos(s, 64)
 }
@@ -150,8 +150,7 @@ mod testes {
     }
 
     #[test]
-    fn hash_igual_ao_python() {
-        // hashlib.sha256(b"abc").hexdigest()
+    fn hash_em_hex() {
         assert_eq!(hash_token("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 

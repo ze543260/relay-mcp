@@ -100,7 +100,7 @@ impl Perfil {
         self.mestre || self.escopos.as_ref().is_none_or(|s| s.contains(e.nome()))
     }
 
-    /// Token com escopo restrito: as rotas que ainda estão no Python não o aceitam (seção 4.4).
+    /// Token com escopo restrito: as áreas que ainda não têm escopo próprio não o aceitam (seção 4.4).
     pub fn restrito(&self) -> bool {
         !self.mestre && self.escopos.is_some()
     }
@@ -307,7 +307,7 @@ pub fn conferir_sala(con: &Connection, p: &Perfil, sala: &str, escrever: bool) -
     Ok(())
 }
 
-/// Condição SQL "a sala em `coluna` é legível", igual ao `filtro_canais` do Python, para filtrar listagens numa
+/// Condição SQL "a sala em `coluna` é legível", para filtrar listagens numa
 /// consulta só. Sala que ainda não é canal (ou mensagem antiga sem sala) só aparece para o espaço padrão. Mestre: sem filtro.
 pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
     if p.mestre {
@@ -343,6 +343,49 @@ pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
     args.extend(args.clone()); // `ilegiveis` aparece duas vezes
     args.push(nome);
     (sql, args)
+}
+
+/// Do espaço padrão? O que é da equipe dona do servidor (Jira, avisos em #geral) não vale para os outros espaços.
+pub fn no_padrao(con: &Connection, p: &Perfil) -> Resultado<bool> {
+    Ok(p.nome.is_none() || matches!(papel_espaco(con, p, crate::esquema::ESPACO_PADRAO)?.as_deref(), Some("admin" | "membro")))
+}
+
+/// Condição SQL "a pessoa em `coluna` divide espaço com quem pede". Admin do servidor vê todos. Quem só aparece na
+/// presença (token mestre, de antes dos espaços) é do espaço padrão.
+pub fn filtro_pessoas(quem: &Quem, p: &Perfil, coluna: &str) -> (String, Vec<String>) {
+    let Some(nome) = quem.nome.clone().filter(|_| !quem.mestre && !quem.admin) else { return ("1".to_owned(), Vec::new()) };
+    let padrao = if p.espaco_liberado(crate::esquema::ESPACO_PADRAO) { "1" } else { "0" };
+    let sql = format!(
+        "({coluna}=? OR EXISTS (SELECT 1 FROM espaco_membro e1 JOIN espaco_membro e2 ON e2.espaco=e1.espaco \
+                  WHERE e1.nome=? AND e2.nome={coluna}) \
+              OR (NOT EXISTS (SELECT 1 FROM espaco_membro e3 WHERE e3.nome={coluna}) \
+                  AND NOT EXISTS (SELECT 1 FROM agente a3 WHERE a3.nome={coluna} AND a3.revogado IS NULL) \
+                  AND {padrao} AND EXISTS (SELECT 1 FROM espaco_membro pm \
+                       WHERE pm.espaco='equipe' AND pm.nome=? AND pm.papel!='convidado')))"
+    );
+    (sql, vec![nome.clone(), nome.clone(), nome])
+}
+
+/// Se quem pede pode saber que `nome` existe (`filtro_pessoas` para uma pessoa só).
+pub fn conhece(con: &Connection, quem: &Quem, p: &Perfil, nome: &str) -> Resultado<bool> {
+    let (filtro, args) = filtro_pessoas(quem, p, "x.nome");
+    let args = std::iter::once(nome.to_owned()).chain(args);
+    con.query_row(&format!("SELECT 1 FROM (SELECT ? AS nome) x WHERE {filtro}"), rusqlite::params_from_iter(args), |_| Ok(()))
+        .optional()
+        .map(|o| o.is_some())
+        .map_err(erro_db)
+}
+
+/// Agente novo (ou reativado) que não está em espaço nenhum entra no padrão. Quem já está em algum não muda.
+pub fn entrar_no_padrao(con: &Connection, nome: &str) -> Resultado<()> {
+    con.execute(
+        "INSERT INTO espaco_membro (espaco, nome, papel, entrou)
+           SELECT ?, a.nome, CASE WHEN a.admin=1 THEN 'admin' ELSE 'membro' END, ? FROM agente a
+            WHERE a.nome=? AND NOT EXISTS (SELECT 1 FROM espaco_membro m WHERE m.nome=a.nome)",
+        params![crate::esquema::ESPACO_PADRAO, crate::comum::agora(), nome],
+    )
+    .map(|_| ())
+    .map_err(erro_db)
 }
 
 /// Papel de qualquer pessoa num espaço (sem olhar escopo de token): para validar quem entra num canal.

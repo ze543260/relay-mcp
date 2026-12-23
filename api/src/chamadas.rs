@@ -139,13 +139,11 @@ pub async fn transcricao(State(estado): State<Arc<Estado>>, Path(sala): Path<Str
     if !estado.livekit.definir_metadados(&sala, &metadados).await? {
         return Err(ErroHttp::novo(StatusCode::NOT_FOUND, "sem_chamada", "Não há chamada nesta sala."));
     }
-    if pedido.ligar {
-        if let Err(e) = estado.chamar_escriba(&sala).await {
-            tracing::warn!("transcrição em {sala}: {e}");
-            let _ = estado.livekit.definir_metadados(&sala, "{}").await;
-            return Err(ErroHttp::novo(StatusCode::SERVICE_UNAVAILABLE, "transcricao_indisponivel",
-                                      "O serviço de transcrição não respondeu. Nada foi gravado."));
-        }
+    if pedido.ligar && let Err(e) = estado.chamar_escriba(&sala).await {
+        tracing::warn!("transcrição em {sala}: {e}");
+        let _ = estado.livekit.definir_metadados(&sala, "{}").await;
+        return Err(ErroHttp::novo(StatusCode::SERVICE_UNAVAILABLE, "transcricao_indisponivel",
+                                  "O serviço de transcrição não respondeu. Nada foi gravado."));
     }
     let texto = if pedido.ligar {
         format!("🔴 **{exibicao}** ligou a transcrição da chamada. Todos na chamada veem o aviso e qualquer um pode parar; a ata sai aqui no fim.")

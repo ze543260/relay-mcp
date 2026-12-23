@@ -1,5 +1,4 @@
-//! Mensagens, leituras, "digitando" e tempo real (docs/PLANO-FASE0.md, seção 6.2): porte das rotas do
-//! relay_server.py com o mesmo contrato (tests/contrato), já com a regra de canal do acesso.rs.
+//! Mensagens, leituras, "digitando" e tempo real (docs/PLANO-FASE0.md, seção 6.2), com a regra de canal do acesso.rs.
 //!
 //! - `GET  /salas`                       → salas com total, última, não lidas e menções
 //! - `GET  /mensagens?sala=&depois=&espera=` → leitura e espera longa (cursor no servidor sem `depois`)
@@ -12,11 +11,10 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -26,35 +24,23 @@ use regex::Regex;
 use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 
 use crate::acesso::{self, Perfil};
 use crate::auth::{self, Quem};
-use crate::comum::{self, agora, erro_db, iso, LIMITE_PAGINA};
-use crate::erro::{ErroHttp, Resultado};
+use crate::comum::{self, agora, com_quem, erro, erro_db, eu_de, iso, no_banco, nome_de, ou_nada, Consulta, Corpo, LIMITE_PAGINA};
+use crate::erro::Resultado;
+use crate::limites::ENVIOS;
 use crate::tempo_real::TempoReal;
-use crate::Estado;
+use crate::textos::consulta_fts;
+use crate::{presenca, Estado};
 
-/// Corpo máximo de POST/PATCH de mensagem, como o `TAM_MAX` do Python.
-const TAM_MAX: usize = 64_000;
 const ESPERA_MAX: f64 = 300.0;
 const LOTE: i64 = 200;
 const SSE_VIDA: Duration = Duration::from_secs(1800);
 const SSE_PING: Duration = Duration::from_secs(15);
 const COLUNAS: &str = "id, de, para, texto, criado, client_id, reply_to, editado";
 
-/// Padrões de credencial (estilo gitleaks), iguais ao `CREDENCIAL_RE` do Python.
-static CREDENCIAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}",
-        r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}",
-        r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
-    ))
-    .expect("regex de credencial")
-});
 static ID_ARQUIVO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w-]{16,64}$").expect("regex de anexo"));
-static PALAVRA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("regex de palavra"));
 
 pub fn rotas() -> Router<Arc<Estado>> {
     Router::new()
@@ -67,199 +53,6 @@ pub fn rotas() -> Router<Arc<Estado>> {
         .route("/mensagens/{id}", patch(editar).delete(apagar))
         .route("/digitando", post(digitando))
         .route("/leituras", get(leituras).post(marcar_leitura))
-}
-
-// ---------- utilidades ----------
-
-fn erro(status: StatusCode, codigo: &'static str, detalhe: impl Into<String>) -> ErroHttp {
-    ErroHttp::novo(status, codigo, detalhe)
-}
-
-/// Query como o `parse_qs` do Python: valor vazio é como se não viesse.
-fn consulta(q: HashMap<String, String>) -> HashMap<String, String> {
-    q.into_iter().filter(|(_, v)| !v.is_empty()).collect()
-}
-
-fn param_invalido() -> ErroHttp {
-    erro(StatusCode::BAD_REQUEST, "parametro_invalido", "Parâmetro numérico inválido.")
-}
-
-fn inteiro_q(q: &HashMap<String, String>, chave: &str) -> Resultado<Option<i64>> {
-    q.get(chave).map(|v| v.trim().parse::<i64>().map_err(|_| param_invalido())).transpose()
-}
-
-fn real_q(q: &HashMap<String, String>, chave: &str) -> Resultado<Option<f64>> {
-    q.get(chave)
-        .map(|v| v.trim().parse::<f64>().ok().filter(|f| f.is_finite()).ok_or_else(param_invalido))
-        .transpose()
-}
-
-fn sala_q(q: &HashMap<String, String>) -> Resultado<String> {
-    let sala = q.get("sala").cloned().unwrap_or_default();
-    comum::validar_sala(&sala)?;
-    Ok(sala)
-}
-
-/// Em nome de quem se lê: agente e sessão, o servidor decide; token mestre, o pedido diz (`eu`).
-fn eu_de(quem: &Quem, declarado: Option<&String>) -> Option<String> {
-    match &quem.nome {
-        Some(n) if !quem.mestre => Some(n.clone()),
-        _ => declarado.cloned().or_else(|| quem.nome.clone()),
-    }
-}
-
-/// `_nome` do Python: quem marca leitura/digitando.
-fn nome_de(quem: &Quem, c: &Map<String, Value>) -> Resultado<String> {
-    let nome = if quem.mestre && !quem.via_cookie {
-        [c.get("de"), c.get("eu")]
-            .into_iter()
-            .flatten()
-            .find(|v| comum::verdade(Some(v)))
-            .map(|v| comum::texto(Some(v)))
-            .or_else(|| quem.nome.clone())
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    } else {
-        quem.nome.clone().unwrap_or_default()
-    };
-    if !auth::nome_valido(&nome) {
-        return Err(erro(StatusCode::BAD_REQUEST, "nome_invalido", "Diga quem é (de/eu) ou use um token de agente."));
-    }
-    Ok(nome)
-}
-
-/// Termo livre → expressão FTS5 segura (cada palavra entre aspas, com prefixo), como `consulta_fts`.
-pub fn consulta_fts(termo: &str) -> String {
-    PALAVRA
-        .find_iter(termo)
-        .map(|m| m.as_str())
-        .filter(|p| p.chars().count() >= 2)
-        .take(8)
-        .map(|p| format!("\"{p}\"*"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn marcar_visto(con: &Connection, nome: Option<&str>) -> Resultado<()> {
-    if let Some(n) = nome.filter(|n| auth::nome_valido(n)) {
-        con.execute(
-            "INSERT INTO presenca (nome, visto) VALUES (?, ?) ON CONFLICT(nome) DO UPDATE SET visto=excluded.visto",
-            params![n, agora()],
-        )
-        .map_err(erro_db)?;
-    }
-    Ok(())
-}
-
-// ---------- aparelhos (auditoria, igual ao registrar_dispositivo do Python) ----------
-
-static VISTOS: LazyLock<Mutex<HashMap<(String, String), f64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-static UA_ANDROID: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^Relay-Android/([\w.]+) \(([^;]*); Android ([\w.]+)\)").expect("regex"));
-static UA_FERRAMENTA: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^relay-(mcp|vigia|mascote)/[\w.]+ \(([^)]*)\)").expect("regex"));
-
-pub fn rotulo_dispositivo(ua: &str) -> String {
-    if let Some(m) = UA_ANDROID.captures(ua) {
-        return format!("App Android {} · {} · Android {}", &m[1], &m[2], &m[3]);
-    }
-    if let Some(m) = UA_FERRAMENTA.captures(ua) {
-        let nome = match &m[1] {
-            "mcp" => "MCP",
-            "vigia" => "Vigia",
-            _ => "Mascote",
-        };
-        return format!("{nome} · {}", &m[2]);
-    }
-    if ua.starts_with("okhttp") {
-        return "App Android (versão antiga)".into();
-    }
-    if ua.starts_with("Python-urllib") || ua.starts_with("python-") {
-        return "Script Python (MCP antigo)".into();
-    }
-    if ua.starts_with("curl/") {
-        return "curl".into();
-    }
-    let so = [("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"), ("Mac OS", "macOS"),
-              ("CrOS", "ChromeOS"), ("Linux", "Linux")]
-        .iter()
-        .find(|(c, _)| ua.contains(c))
-        .map(|(_, n)| *n);
-    let nav = [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari")]
-        .iter()
-        .find(|(c, _)| ua.contains(c))
-        .map(|(_, n)| *n);
-    if nav.is_some() || so.is_some() {
-        let mut partes = vec![nav.map_or_else(|| "Navegador".to_owned(), |n| format!("Navegador {n}"))];
-        partes.extend(so.map(str::to_owned));
-        return partes.join(" · ");
-    }
-    let curto: String = ua.chars().take(60).collect();
-    if curto.is_empty() { "desconhecido".into() } else { curto }
-}
-
-fn registrar_dispositivo(con: &Connection, quem: &Quem, headers: &HeaderMap) -> Resultado<()> {
-    let cab = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-    let nome = if quem.mestre && !quem.via_cookie { cab("x-relay-nome").trim().to_owned() } else { quem.nome.clone().unwrap_or_default() };
-    if !auth::nome_valido(&nome) {
-        return Ok(());
-    }
-    let ua: String = cab("user-agent").chars().take(300).collect();
-    let chave = hex::encode(Sha256::digest(ua.as_bytes()))[..16].to_owned();
-    let t = agora();
-    {
-        let mut vistos = VISTOS.lock().unwrap_or_else(|e| e.into_inner());
-        if t - vistos.get(&(nome.clone(), chave.clone())).copied().unwrap_or(0.0) < 120.0 {
-            return Ok(());
-        }
-        vistos.insert((nome.clone(), chave.clone()), t);
-    }
-    let via = match (quem.mestre, quem.via_cookie) {
-        (true, true) => "sessao_admin",
-        (true, false) => "token_admin",
-        (false, true) => "sessao",
-        (false, false) => "token",
-    };
-    let ip = cab("x-forwarded-for").split(',').next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    con.execute(
-        "INSERT INTO dispositivo (nome, chave, rotulo, ua, via, ip, primeiro, ultimo) VALUES (?,?,?,?,?,?,?,?)
-           ON CONFLICT(nome, chave) DO UPDATE SET ultimo=excluded.ultimo, ip=excluded.ip, via=excluded.via",
-        params![nome, chave, rotulo_dispositivo(&ua), ua, via, ip, t, t],
-    )
-    .map_err(erro_db)?;
-    Ok(())
-}
-
-/// `com_banco` + o que o `_quem` do Python faz em todo pedido: presença e aparelho.
-async fn com_quem<T, F>(estado: &Arc<Estado>, headers: HeaderMap, metodo: Method, f: F) -> Resultado<T>
-where
-    T: Send + 'static,
-    F: FnOnce(&mut Connection, Quem, Perfil) -> Resultado<T> + Send + 'static,
-{
-    let cabecalhos = headers.clone();
-    comum::com_banco(estado, headers, metodo, move |con, quem| {
-        marcar_visto(con, quem.nome.as_deref())?;
-        registrar_dispositivo(con, &quem, &cabecalhos)?;
-        let p = Perfil::carregar(con, &quem)?;
-        f(con, quem, p)
-    })
-    .await
-}
-
-/// Só o banco, sem identificar (laços de espera e SSE, que já identificaram no começo).
-async fn no_banco<T, F>(estado: &Arc<Estado>, f: F) -> Resultado<T>
-where
-    T: Send + 'static,
-    F: FnOnce(&Connection) -> Resultado<T> + Send + 'static,
-{
-    let db = estado.db.clone();
-    tokio::task::spawn_blocking(move || {
-        let con = auth::abrir(&db).map_err(|e| ErroHttp::interno("sqlite abrir", e))?;
-        f(&con)
-    })
-    .await
-    .map_err(|e| ErroHttp::interno("spawn_blocking", e))?
 }
 
 // ---------- consultas ----------
@@ -286,7 +79,7 @@ fn msg_da_linha(r: &Row, base: usize) -> rusqlite::Result<Map<String, Value>> {
     Ok(m)
 }
 
-/// Preenche `anexos` numa consulta só, como `com_anexos`.
+/// Preenche `anexos` numa consulta só.
 fn com_anexos(con: &Connection, msgs: &mut [Map<String, Value>]) -> Resultado<()> {
     if msgs.is_empty() {
         return Ok(());
@@ -317,9 +110,9 @@ fn com_anexos(con: &Connection, msgs: &mut [Map<String, Value>]) -> Resultado<()
     Ok(())
 }
 
-/// `filtro_visiveis`: públicas, as minhas e as para mim; admin com `todas` vê as privadas alheias. Canal que não
+/// Mensagens que `eu` pode ver: públicas, as minhas e as para mim; admin com `todas` vê as privadas alheias. Canal que não
 /// leio fica de fora sempre (só o mestre passa).
-fn filtro_visiveis(quem: &Quem, p: &Perfil, eu: Option<&str>, todas: bool, t: &str) -> (String, Vec<Sql>) {
+pub fn filtro_visiveis(quem: &Quem, p: &Perfil, eu: Option<&str>, todas: bool, t: &str) -> (String, Vec<Sql>) {
     let (canal, args_canal) = acesso::filtro_legiveis(p, &format!("{t}sala"));
     let args_canal: Vec<Sql> = args_canal.into_iter().map(Sql::from).collect();
     if quem.admin && todas {
@@ -385,17 +178,7 @@ fn registrar_leitura(con: &Connection, nome: Option<&str>, sala: &str, ultimo: i
     Ok(true)
 }
 
-fn indexar(con: &Connection, id: i64, texto: &str, antigo: Option<&str>) -> Resultado<()> {
-    if let Some(a) = antigo {
-        con.execute("INSERT INTO msg_busca(msg_busca, rowid, texto) VALUES('delete', ?, ?)", params![id, a]).map_err(erro_db)?;
-    }
-    if !texto.is_empty() {
-        con.execute("INSERT INTO msg_busca(rowid, texto) VALUES (?, ?)", params![id, texto]).map_err(erro_db)?;
-    }
-    Ok(())
-}
-
-/// `@nome` com fronteira (`@ana` não é `@ana2`), sem diferenciar maiúsculas, como o regex do `_nao_lidas`.
+/// `@nome` com fronteira (`@ana` não é `@ana2`), sem diferenciar maiúsculas.
 pub fn menciona(texto: &str, nomes: &[String]) -> bool {
     let baixo = texto.to_lowercase();
     nomes.iter().any(|n| {
@@ -445,8 +228,7 @@ fn nao_lidas(con: &Connection, quem: &Quem, p: &Perfil, eu: &str) -> Resultado<H
 
 // ---------- leitura ----------
 
-async fn salas(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Resultado<Json<Value>> {
-    let q = consulta(q);
+async fn salas(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     com_quem(&e, h, Method::GET, move |con, quem, p| {
         p.exigir(acesso::Escopo::CanalLer)?;
         let (so_canais, args) = acesso::filtro_legiveis(&p, "sala");
@@ -509,15 +291,14 @@ async fn salas(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashM
     .map(Json)
 }
 
-async fn historico(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Resultado<Json<Value>> {
-    let q = consulta(q);
-    let sala = sala_q(&q)?;
-    let limite = inteiro_q(&q, "limite")?.filter(|l| *l != 0).unwrap_or(50).clamp(1, LIMITE_PAGINA);
-    let antes = inteiro_q(&q, "antes")?.filter(|a| *a != 0);
+async fn historico(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
+    let sala = q.sala()?;
+    let limite = q.inteiro("limite")?.filter(|l| *l != 0).unwrap_or(50).clamp(1, LIMITE_PAGINA);
+    let antes = q.inteiro("antes")?.filter(|a| *a != 0);
     com_quem(&e, h, Method::GET, move |con, quem, p| {
         acesso::conferir_sala(con, &p, &sala, false)?;
         let eu = eu_de(&quem, q.get("eu"));
-        let (filtro, args) = filtro_visiveis(&quem, &p, eu.as_deref(), q.get("todas").map(String::as_str) == Some("1"), "");
+        let (filtro, args) = filtro_visiveis(&quem, &p, eu.as_deref(), q.ligado("todas"), "");
         let cond = if antes.is_some() { " AND id<?" } else { "" };
         let mut todos: Vec<Sql> = vec![sala.into()];
         todos.extend(args);
@@ -543,18 +324,17 @@ async fn historico(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<H
     .map(Json)
 }
 
-async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Resultado<Json<Value>> {
-    let q = consulta(q);
-    let sala = q.get("sala").cloned();
+async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
+    let sala = q.texto("sala");
     if let Some(s) = &sala {
         comum::validar_sala(s)?;
     }
-    let termo = consulta_fts(q.get("q").map(String::as_str).unwrap_or(""));
+    let termo = consulta_fts(q.get("q").unwrap_or(""));
     if termo.is_empty() {
         return Err(erro(StatusCode::BAD_REQUEST, "busca_vazia", "Mande `q` com pelo menos uma palavra."));
     }
-    let limite = inteiro_q(&q, "limite")?.filter(|l| *l != 0).unwrap_or(30).clamp(1, LIMITE_PAGINA);
-    let antes = inteiro_q(&q, "antes")?.filter(|a| *a != 0);
+    let limite = q.inteiro("limite")?.filter(|l| *l != 0).unwrap_or(30).clamp(1, LIMITE_PAGINA);
+    let antes = q.inteiro("antes")?.filter(|a| *a != 0);
     com_quem(&e, h, Method::GET, move |con, quem, p| {
         if let Some(s) = &sala {
             acesso::conferir_sala(con, &p, s, false)?;
@@ -562,7 +342,7 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<Hash
             p.exigir(acesso::Escopo::CanalLer)?;
         }
         let eu = eu_de(&quem, q.get("eu"));
-        let (filtro, args) = filtro_visiveis(&quem, &p, eu.as_deref(), q.get("todas").map(String::as_str) == Some("1"), "m.");
+        let (filtro, args) = filtro_visiveis(&quem, &p, eu.as_deref(), q.ligado("todas"), "m.");
         let mut conds = vec![filtro];
         let mut todos: Vec<Sql> = vec![termo.into()];
         todos.extend(args);
@@ -601,7 +381,7 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<Hash
     .map(Json)
 }
 
-/// Sala da mensagem, se ela existir, conferindo o canal (404 `canal_inexistente` como a trava do Python).
+/// Sala da mensagem, se ela existir, conferindo o canal (404 `canal_inexistente`).
 fn sala_da_msg(con: &Connection, p: &Perfil, id: i64, escrever: bool) -> Resultado<Option<String>> {
     let sala: Option<Option<String>> =
         con.query_row("SELECT sala FROM msg WHERE id=?", [id], |r| r.get(0)).optional().map_err(erro_db)?;
@@ -611,14 +391,13 @@ fn sala_da_msg(con: &Connection, p: &Perfil, id: i64, escrever: bool) -> Resulta
     Ok(sala.flatten())
 }
 
-async fn contexto(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap, Query(q): Query<HashMap<String, String>>)
+async fn contexto(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap, q: Consulta)
     -> Resultado<Json<Value>> {
-    let q = consulta(q);
-    let n = inteiro_q(&q, "n")?.filter(|n| *n != 0).unwrap_or(20).clamp(1, 50);
+    let n = q.inteiro("n")?.filter(|n| *n != 0).unwrap_or(20).clamp(1, 50);
     com_quem(&e, h, Method::GET, move |con, quem, p| {
         sala_da_msg(con, &p, id, false)?;
         let eu = eu_de(&quem, q.get("eu"));
-        let (filtro, args) = filtro_visiveis(&quem, &p, eu.as_deref(), q.get("todas").map(String::as_str) == Some("1"), "");
+        let (filtro, args) = filtro_visiveis(&quem, &p, eu.as_deref(), q.ligado("todas"), "");
         let mut a1: Vec<Sql> = vec![id.into()];
         a1.extend(args.clone());
         let alvo: Option<Option<String>> = con
@@ -655,9 +434,8 @@ async fn contexto(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMa
     .map(Json)
 }
 
-async fn leituras(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Resultado<Json<Value>> {
-    let q = consulta(q);
-    let sala = sala_q(&q)?;
+async fn leituras(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
+    let sala = q.sala()?;
     com_quem(&e, h, Method::GET, move |con, _quem, p| {
         acesso::conferir_sala(con, &p, &sala, false)?;
         let mut st = con.prepare("SELECT nome, ultimo_id, quando FROM leitura WHERE sala=? ORDER BY nome").map_err(erro_db)?;
@@ -676,55 +454,6 @@ async fn leituras(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<Ha
 
 // ---------- escrita ----------
 
-/// Limite de envio por remetente (token bucket), igual ao `ENVIOS` do Python: rajada de 10, depois 30/min.
-struct Balde {
-    estado: Mutex<HashMap<String, (f64, Instant)>>,
-}
-
-static ENVIOS: LazyLock<Balde> = LazyLock::new(|| Balde { estado: Mutex::new(HashMap::new()) });
-
-impl Balde {
-    const CAPACIDADE: f64 = 10.0;
-    const POR_SEGUNDO: f64 = 0.5;
-
-    /// `None` se pode; senão segundos até poder.
-    fn consumir(&self, chave: &str) -> Option<u64> {
-        let agora = Instant::now();
-        let mut e = self.estado.lock().unwrap_or_else(|x| x.into_inner());
-        let (fichas, antes) = e.get(chave).copied().unwrap_or((Self::CAPACIDADE, agora));
-        let fichas = (fichas + agora.duration_since(antes).as_secs_f64() * Self::POR_SEGUNDO).min(Self::CAPACIDADE);
-        if fichas >= 1.0 {
-            e.insert(chave.to_owned(), (fichas - 1.0, agora));
-            return None;
-        }
-        e.insert(chave.to_owned(), (fichas, agora));
-        Some(((1.0 - fichas) / Self::POR_SEGUNDO + 0.999).floor().max(1.0) as u64)
-    }
-}
-
-fn corpo_limitado(corpo: &Bytes) -> Resultado<Map<String, Value>> {
-    if corpo.len() > TAM_MAX {
-        return Err(erro(StatusCode::PAYLOAD_TOO_LARGE, "mensagem_grande", format!("Pedido grande demais (máx. {} KB).", TAM_MAX / 1024)));
-    }
-    comum::corpo_json(corpo)
-}
-
-fn credencial(texto: &str, acao: &str) -> Resultado<()> {
-    if CREDENCIAL.is_match(texto) {
-        return Err(erro(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "credencial_detectada",
-            format!("A mensagem parece conter uma credencial (token, chave, senha). Não foi {acao}."),
-        ));
-    }
-    Ok(())
-}
-
-/// `valor or padrão` do Python: nulo, falso, zero, texto/lista/objeto vazio contam como "não veio".
-fn ou_nada(v: Option<&Value>) -> Option<&Value> {
-    v.filter(|v| comum::verdade(Some(v)))
-}
-
 fn via(quem: &Quem) -> &'static str {
     match (quem.mestre, quem.via_cookie) {
         (true, _) => "mestre",
@@ -733,10 +462,8 @@ fn via(quem: &Quem) -> &'static str {
     }
 }
 
-async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Resultado<Response> {
-    let c = corpo_limitado(&corpo)?;
-    let sala = comum::texto(c.get("sala"));
-    comum::validar_sala(&sala)?;
+async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Response> {
+    let sala = comum::sala_do_corpo(&c)?;
     let anexos_invalidos = || erro(StatusCode::BAD_REQUEST, "anexos_invalidos", "anexos: lista de até 10 ids de arquivo.");
     let texto = match ou_nada(c.get("texto")) {
         None => String::new(),
@@ -755,7 +482,7 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Res
     if texto.trim().is_empty() && anexos.is_empty() {
         return Err(erro(StatusCode::BAD_REQUEST, "texto_vazio", "Mande texto ou ao menos um arquivo."));
     }
-    credencial(&texto, "enviada")?;
+    comum::sem_credencial(&texto, "A mensagem parece conter uma credencial (token, chave, senha). Não foi enviada.")?;
     let para = match ou_nada(c.get("para")) {
         None => None,
         Some(Value::String(s)) if auth::nome_valido(s) => Some(s.clone()),
@@ -768,7 +495,7 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Res
     };
     let reply_to = match c.get("reply_to") {
         None | Some(Value::Null) => None,
-        Some(Value::Bool(b)) => Some(i64::from(*b)), // bool é int no Python
+        Some(Value::Bool(b)) => Some(i64::from(*b)),
         Some(v) => Some(v.as_i64().ok_or_else(|| erro(StatusCode::BAD_REQUEST, "reply_to_invalido", "reply_to deve ser o id de uma mensagem."))?),
     };
     let tr = Arc::clone(&e.tempo_real);
@@ -782,9 +509,7 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Res
         if !auth::nome_valido(&de) {
             return Err(erro(StatusCode::BAD_REQUEST, "nome_invalido", "Remetente (de) inválido."));
         }
-        if let Some(s) = ENVIOS.consumir(&de) {
-            return Err(erro(StatusCode::TOO_MANY_REQUESTS, "limite_excedido", "Devagar: limite de envio atingido.").tentar_em(s));
-        }
+        ENVIOS.gastar(&de, "Devagar: limite de envio atingido.")?;
         if let Some(cid) = &client_id {
             let existente: Option<i64> = con
                 .query_row("SELECT id FROM msg WHERE de=? AND client_id=?", params![de, cid], |r| r.get(0))
@@ -817,14 +542,14 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Res
         )
         .map_err(erro_db)?;
         let id = tx.last_insert_rowid();
-        indexar(&tx, id, &texto, None)?;
+        comum::indexar_mensagem(&tx, id, &texto, None)?;
         if !anexos.is_empty() {
             let marcas = vec!["?"; anexos.len()].join(",");
             let mut args: Vec<Sql> = vec![id.into()];
             args.extend(anexos.iter().cloned().map(Sql::from));
             tx.execute(&format!("UPDATE arquivo SET msg_id=? WHERE id IN ({marcas})"), params_from_iter(args)).map_err(erro_db)?;
         }
-        marcar_visto(&tx, Some(&de))?;
+        presenca::marcar_visto(&tx, Some(&de))?;
         registrar_leitura(&tx, Some(&de), &sala, id)?; // quem escreveu leu até ali
         tx.commit().map_err(erro_db)?;
         tr.parou_de_digitar(&sala, &de);
@@ -834,18 +559,16 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Res
     let (status, corpo, mudou) = resposta;
     if mudou.is_some() {
         e.tempo_real.avisar();
-        e.notificar().await;
     }
     Ok((status, Json(corpo)).into_response())
 }
 
-async fn editar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap, corpo: Bytes) -> Resultado<Json<Value>> {
-    let c = corpo_limitado(&corpo)?;
+async fn editar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Value>> {
     let texto = match c.get("texto") {
         Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
         _ => return Err(erro(StatusCode::BAD_REQUEST, "texto_vazio", "Mande o texto novo.")),
     };
-    credencial(&texto, "editada")?;
+    comum::sem_credencial(&texto, "A mensagem parece conter uma credencial (token, chave, senha). Não foi editada.")?;
     let m = com_quem(&e, h, Method::PATCH, move |con, quem, p| {
         sala_da_msg(con, &p, id, true)?;
         let linha: Option<(Option<String>, Option<String>, Option<String>)> = con
@@ -863,7 +586,7 @@ async fn editar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap,
         }
         let tx = con.transaction().map_err(erro_db)?;
         tx.execute("UPDATE msg SET texto=?, editado=? WHERE id=?", params![texto, agora(), id]).map_err(erro_db)?;
-        indexar(&tx, id, &texto, antigo.as_deref())?;
+        comum::indexar_mensagem(&tx, id, &texto, antigo.as_deref())?;
         comum::registrar_evento(&tx, "editada", sala.as_deref().unwrap_or(""), id)?;
         let m = tx
             .query_row(&format!("SELECT {COLUNAS} FROM msg WHERE id=?"), [id], |r| msg_da_linha(r, 0))
@@ -873,7 +596,6 @@ async fn editar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap,
     })
     .await?;
     e.tempo_real.avisar();
-    e.notificar().await;
     Ok(Json(m))
 }
 
@@ -891,34 +613,21 @@ async fn apagar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap)
         }
         let tx = con.transaction().map_err(erro_db)?;
         // Apagamento real; o evento guarda só o id (auditoria sem conteúdo).
-        indexar(&tx, id, "", antigo.as_deref())?;
+        comum::indexar_mensagem(&tx, id, "", antigo.as_deref())?;
         tx.execute("DELETE FROM msg WHERE id=?", [id]).map_err(erro_db)?;
-        let arquivos: Vec<String> = {
-            let mut st = tx.prepare("SELECT id FROM arquivo WHERE msg_id=?").map_err(erro_db)?;
-            st.query_map([id], |r| r.get(0)).map_err(erro_db)?.collect::<rusqlite::Result<_>>().map_err(erro_db)?
-        };
-        tx.execute("DELETE FROM arquivo WHERE msg_id=?", [id]).map_err(erro_db)?;
+        let anexos = comum::tirar_anexos(&tx, "msg_id=?", &[id.into()])?;
         comum::registrar_evento(&tx, "apagada", sala.as_deref().unwrap_or(""), id)?;
         tx.commit().map_err(erro_db)?;
-        for a in arquivos {
-            if let Err(err) = std::fs::remove_file(pasta.join(&a))
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!("apagar anexo {a}: {err}");
-            }
-        }
+        comum::apagar_do_disco(&pasta, &anexos);
         Ok(())
     })
     .await?;
     e.tempo_real.avisar();
-    e.notificar().await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn digitando(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Resultado<StatusCode> {
-    let c = comum::corpo_json(&corpo)?;
-    let sala = comum::texto(c.get("sala"));
-    comum::validar_sala(&sala)?;
+async fn digitando(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<StatusCode> {
+    let sala = comum::sala_do_corpo(&c)?;
     let parou = comum::verdade(c.get("parou"));
     let (sala, nome) = com_quem(&e, h, Method::POST, move |con, quem, p| {
         acesso::conferir_sala(con, &p, &sala, true)?;
@@ -929,12 +638,10 @@ async fn digitando(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> 
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn marcar_leitura(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes) -> Resultado<StatusCode> {
-    let c = comum::corpo_json(&corpo)?;
-    let sala = comum::texto(c.get("sala"));
-    comum::validar_sala(&sala)?;
+async fn marcar_leitura(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<StatusCode> {
+    let sala = comum::sala_do_corpo(&c)?;
     let invalido = || erro(StatusCode::BAD_REQUEST, "ultimo_id_invalido", "ultimo_id deve ser inteiro.");
-    // `int(x or 0)` do Python: aceita número (trunca) e texto com inteiro.
+    // Aceita número (trunca) e texto com inteiro.
     let ultimo = match ou_nada(c.get("ultimo_id")) {
         None => 0,
         Some(Value::Number(n)) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)).ok_or_else(invalido)?,
@@ -954,25 +661,23 @@ async fn marcar_leitura(State(e): State<Arc<Estado>>, h: HeaderMap, corpo: Bytes
     .await?;
     if mudou {
         e.tempo_real.avisar();
-        e.notificar().await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------- espera longa ----------
 
-async fn mensagens(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Resultado<Json<Value>> {
-    let q = consulta(q);
-    let sala = sala_q(&q)?;
-    let espera = real_q(&q, "espera")?.unwrap_or(0.0).clamp(0.0, ESPERA_MAX);
-    let depois_q = inteiro_q(&q, "depois")?;
-    let todas = q.get("todas").map(String::as_str) == Some("1");
-    let eu_q = q.get("eu").cloned();
+async fn mensagens(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
+    let sala = q.sala()?;
+    let espera = q.real("espera")?.unwrap_or(0.0).clamp(0.0, ESPERA_MAX);
+    let depois_q = q.inteiro("depois")?;
+    let todas = q.ligado("todas");
+    let eu_q = q.texto("eu");
     let sala2 = sala.clone();
     let (quem, p, eu, depois, usa_cursor) = com_quem(&e, h, Method::GET, move |con, quem, p| {
         acesso::conferir_sala(con, &p, &sala2, false)?;
-        let eu = eu_de(&quem, eu_q.as_ref());
-        marcar_visto(con, eu.as_deref())?;
+        let eu = eu_de(&quem, eu_q.as_deref());
+        presenca::marcar_visto(con, eu.as_deref())?;
         let usa_cursor = depois_q.is_none() && eu.is_some();
         let depois = if usa_cursor {
             let eu = eu.as_deref().unwrap_or_default();
@@ -1035,7 +740,6 @@ async fn mensagens(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<H
         .await?;
         if mudou {
             e.tempo_real.avisar();
-            e.notificar().await;
         }
     }
     Ok(Json(Value::Array(msgs.into_iter().map(Value::Object).collect())))
@@ -1047,18 +751,17 @@ fn evento_json(nome: &str, dados: &Value) -> Event {
     Event::default().event(nome).data(dados.to_string())
 }
 
-async fn stream(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Resultado<Response> {
-    let q = consulta(q);
-    let geral = q.get("sala").map(String::as_str) == Some("*");
-    let sala = if geral { "*".to_owned() } else { sala_q(&q)? };
+async fn stream(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Response> {
+    let geral = q.get("sala") == Some("*");
+    let sala = if geral { "*".to_owned() } else { q.sala()? };
     let ultimo_evento_h = h.get("last-event-id").and_then(|v| v.to_str().ok()).map(str::to_owned);
     let depois_pedido = match ultimo_evento_h.filter(|v| !v.is_empty()) {
-        Some(v) => Some(v.trim().parse::<i64>().map_err(|_| param_invalido())?),
-        None => inteiro_q(&q, "depois")?,
+        Some(v) => Some(v.trim().parse::<i64>().map_err(|_| comum::param_invalido())?),
+        None => q.inteiro("depois")?,
     }
     .filter(|d| *d != 0);
-    let todas = q.get("todas").map(String::as_str) == Some("1");
-    let eu_q = q.get("eu").cloned();
+    let todas = q.ligado("todas");
+    let eu_q = q.texto("eu");
     let s2 = sala.clone();
     let (quem, p, eu, ultimo_evento, maior) = com_quem(&e, h, Method::GET, move |con, quem, p| {
         if geral {
@@ -1068,7 +771,7 @@ async fn stream(State(e): State<Arc<Estado>>, h: HeaderMap, Query(q): Query<Hash
         }
         let ultimo_evento: i64 = con.query_row("SELECT COALESCE(MAX(seq),0) FROM evento", [], |r| r.get(0)).map_err(erro_db)?;
         let maior: i64 = con.query_row("SELECT COALESCE(MAX(id),0) FROM msg", [], |r| r.get(0)).map_err(erro_db)?;
-        let eu = eu_de(&quem, eu_q.as_ref());
+        let eu = eu_de(&quem, eu_q.as_deref());
         Ok((quem, p, eu, ultimo_evento, maior))
     })
     .await?;
@@ -1148,7 +851,7 @@ async fn laco_sse(e: &Arc<Estado>, tx: Saida, quem: Arc<Quem>, p: Arc<Perfil>, s
                     eventos.push((seq, tipo, refe, extra));
                 }
                 if let Some(eu) = u.as_deref() {
-                    marcar_visto(con, Some(eu))?; // o serviço em segundo plano (sala=*) não conta como "online"
+                    presenca::marcar_visto(con, Some(eu))?; // o serviço em segundo plano (sala=*) não conta como "online"
                 }
             }
             Ok((msgs, eventos))
@@ -1202,13 +905,6 @@ mod testes {
     use super::*;
 
     #[test]
-    fn fts_igual_ao_python() {
-        assert_eq!(consulta_fts("reun x  sobre SSE!"), "\"reun\"* \"sobre\"* \"SSE\"*");
-        assert_eq!(consulta_fts("a b"), "");
-        assert_eq!(consulta_fts("ação já"), "\"ação\"* \"já\"*");
-    }
-
-    #[test]
     fn mencao_com_fronteira() {
         let n = vec!["ana".to_owned(), "Bia Souza".to_owned()];
         assert!(menciona("oi @Ana, tudo?", &n));
@@ -1218,34 +914,5 @@ mod testes {
         assert!(!menciona("oi @ana-x", &n));
         assert!(menciona("valeu @bia souza!", &n));
         assert!(menciona("@ana2 e @ana", &n));
-    }
-
-    #[test]
-    fn credenciais_barradas() {
-        assert!(credencial("meu token ghp_0123456789abcdefghijABCDEFGHIJ0123", "enviada").is_err());
-        assert!(credencial("AKIAABCDEFGHIJKLMNOP", "enviada").is_err());
-        assert!(credencial("-----BEGIN RSA PRIVATE KEY-----", "enviada").is_err());
-        assert!(credencial("texto normal sk-curto", "enviada").is_ok());
-    }
-
-    #[test]
-    fn rotulos_de_aparelho() {
-        assert_eq!(rotulo_dispositivo("Relay-Android/1.4 (Pixel 8; Android 15)"), "App Android 1.4 · Pixel 8 · Android 15");
-        assert_eq!(rotulo_dispositivo("relay-mcp/2.0 (linux)"), "MCP · linux");
-        assert_eq!(
-            rotulo_dispositivo("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"),
-            "Navegador Chrome · Linux"
-        );
-        assert_eq!(rotulo_dispositivo(""), "desconhecido");
-    }
-
-    #[test]
-    fn balde_limita_rajada() {
-        let b = Balde { estado: Mutex::new(HashMap::new()) };
-        for _ in 0..10 {
-            assert!(b.consumir("x").is_none());
-        }
-        assert_eq!(b.consumir("x"), Some(2));
-        assert!(b.consumir("y").is_none());
     }
 }

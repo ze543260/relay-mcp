@@ -1,11 +1,10 @@
-//! Login e logout do web (sessão em cookie), no lugar do relay_server.py.
+//! Login e logout do web (sessão em cookie).
 //!
 //! - `POST   /sessao` `{token, nome?}` → cookie `relay_sessao` (30 dias). Token mestre exige `nome`.
 //!   `{usuario, senha}` (nome ou e-mail) entra com conta de senha (`contas.rs`).
 //! - `DELETE /sessao`                  → apaga a sessão e o cookie.
 //!
-//! Mesmas tabelas e formato do Python (`sessao.id_hash` = sha256 do id), então a sessão criada aqui vale lá e
-//! vice-versa. O que muda é a proteção, pensada para o relay exposto na internet:
+//! No banco fica só o sha256 do id da sessão (`sessao.id_hash`). Proteção pensada para o relay exposto na internet:
 //! - tentativas erradas limitadas por IP (`Limitador`), com 429 + `Retry-After`;
 //! - id de sessão de 256 bits do gerador do sistema; token comparado em tempo constante;
 //! - cookie `Secure` quando o pedido chegou por HTTPS (o Caddy manda `X-Forwarded-Proto`);
@@ -13,15 +12,14 @@
 //! - respostas `no-store`.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::State;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Extension;
 use base64::Engine;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -100,26 +98,33 @@ impl Limitador {
     }
 }
 
-/// IP de quem pediu. Atrás do Caddy (conexão de loopback) vale o último `X-Forwarded-For`, que o próprio Caddy
-/// escreve; de qualquer outra origem, o endereço da conexão (o cabeçalho do cliente não é confiável).
-pub fn ip_cliente(par: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
-    let direto = par.map(|p| p.ip()).unwrap_or(IpAddr::from([127, 0, 0, 1]));
-    // No Docker o proxy chega por um IP da rede interna, não por 127.0.0.1. Sem isto, todos os clientes contariam como
-    // um só, e quem errasse a senha de propósito trancaria o login de todo mundo.
+/// IP de quem pediu. Atrás do Caddy vale o último `X-Forwarded-For`, que o próprio Caddy escreve; de qualquer outra
+/// origem, o endereço da conexão (o cabeçalho do cliente não é confiável). O Caddy chega por loopback ou por um dos
+/// endereços desta máquina (`proprios`), que ninguém de fora consegue usar como origem.
+pub fn ip_da_conexao(direto: IpAddr, headers: &HeaderMap, proprios: &[IpAddr]) -> IpAddr {
+    // No Docker o proxy chega por um IP da rede interna. Sem isto, todos os clientes contariam como um só, e quem
+    // errasse a senha de propósito trancaria o login de todo mundo.
     static PROXY_NA_REDE_PRIVADA: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var("RELAY_PROXY_PRIVADO").is_ok_and(|v| v == "1"));
     let privado = matches!(direto, IpAddr::V4(v4) if v4.is_private());
-    if !(direto.is_loopback() || (*PROXY_NA_REDE_PRIVADA && privado)) {
+    if !(direto.is_loopback() || proprios.contains(&direto) || (*PROXY_NA_REDE_PRIVADA && privado)) {
         return direto;
     }
     headers
-        .get_all("x-forwarded-for")
+        .get_all(IP_CONFERIDO)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
         .filter_map(|s| s.trim().parse::<IpAddr>().ok())
         .next_back()
         .unwrap_or(direto)
+}
+
+/// O cabeçalho em que a entrada (`marcar_ip`) deixa o IP já conferido, no lugar do que o cliente escreveu.
+pub const IP_CONFERIDO: &str = "x-forwarded-for";
+
+pub fn ip_cliente(headers: &HeaderMap) -> IpAddr {
+    headers.get(IP_CONFERIDO).and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(IpAddr::from([127, 0, 0, 1]))
 }
 
 pub fn novo_id() -> Resultado<String> {
@@ -225,18 +230,17 @@ pub fn barrar(limitador: &Limitador, ip: IpAddr) -> Option<Response> {
 
 pub async fn entrar(
     State(estado): State<Arc<Estado>>,
-    par: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     corpo: Bytes,
 ) -> Response {
-    match entrar_(&estado, par.map(|Extension(ConnectInfo(p))| p), &headers, &corpo).await {
+    match entrar_(&estado, &headers, &corpo).await {
         Ok(r) => r,
         Err(e) => sem_cache(e.into_response()),
     }
 }
 
-async fn entrar_(estado: &Estado, par: Option<SocketAddr>, headers: &HeaderMap, corpo: &[u8]) -> Resultado<Response> {
-    let ip = ip_cliente(par, headers);
+async fn entrar_(estado: &Estado, headers: &HeaderMap, corpo: &[u8]) -> Resultado<Response> {
+    let ip = ip_cliente(headers);
     if let Some(r) = barrar(&estado.limitador, ip) {
         return Ok(r);
     }
@@ -327,13 +331,14 @@ mod testes {
     }
 
     #[test]
-    fn ip_do_caddy_so_vale_de_loopback() {
+    fn ip_do_caddy_so_vale_desta_maquina() {
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", "1.2.3.4, 203.0.113.9".parse().unwrap());
-        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
-        let fora: SocketAddr = "198.51.100.3:5000".parse().unwrap();
-        assert_eq!(ip_cliente(Some(local), &h), "203.0.113.9".parse::<IpAddr>().unwrap());
-        assert_eq!(ip_cliente(Some(fora), &h), "198.51.100.3".parse::<IpAddr>().unwrap());
+        h.insert(IP_CONFERIDO, "1.2.3.4, 203.0.113.9".parse().unwrap());
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let proprios = [ip("127.0.0.1"), ip("100.64.0.7")];
+        assert_eq!(ip_da_conexao(ip("127.0.0.1"), &h, &proprios), ip("203.0.113.9"));
+        assert_eq!(ip_da_conexao(ip("100.64.0.7"), &h, &proprios), ip("203.0.113.9"));
+        assert_eq!(ip_da_conexao(ip("198.51.100.3"), &h, &proprios), ip("198.51.100.3"));
     }
 
     #[test]
