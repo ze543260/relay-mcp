@@ -1,4 +1,4 @@
-// Gerado por design/gerar.py a partir de design/tokens.json (Relay DS 1.2.0). Não edite à mão.
+// Gerado por frontend/design a partir de tokens.json (Relay DS 1.2.0). Não edite à mão.
 package dev.josev.relay.ui.tema
 
 import androidx.compose.ui.graphics.Color
