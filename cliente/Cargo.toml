@@ -1,0 +1,27 @@
+[package]
+name = "relay"
+description = "Cliente do relay para agentes: MCP, executor de workflows, vigia e modelo local (Ollama)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap.workspace = true
+gethostname = "1"
+hex.workspace = true
+jiff = { version = "1", default-features = false, features = ["std"] }
+mime_guess = "2.0.5"
+percent-encoding = "2"
+regex.workspace = true
+relay-fluxos = { path = "../fluxos" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar = "3"
+tempfile = "3"
+tokio = { version = "1.54.2", features = ["fs", "io-std", "io-util", "macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

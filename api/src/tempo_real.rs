@@ -2,21 +2,17 @@
 //!
 //! - `versao`: contador num `watch`. Quem espera guarda a versão, lê o banco e, se não achou nada, espera a versão
 //!   mudar (com teto). Sem corrida: se algo mudou entre a leitura e a espera, `changed()` volta na hora.
-//! - O próprio Rust sobe a versão depois de escrever (`avisar`). O que o Python escreve (avisos do sistema, tarefas,
-//!   reuniões, fatos) chega pelo vigia: uma conexão só de leitura olha `PRAGMA data_version` a cada 200 ms; o número
-//!   muda quando outra conexão confirma uma escrita.
-//! - "Digitando": efêmero, só em memória (como o `DIGITANDO` do Python, que deixa de ser usado depois do corte).
-//! - `esperas`: teto de conexões longas abertas (long-poll + SSE), igual ao `RELAY_MAX_ESPERAS` do Python.
+//! - Quem escreve sobe a versão depois de confirmar (`avisar`; as rotas de `comum::Area` já fazem isso).
+//! - "Digitando": efêmero, só em memória.
+//! - `esperas`: teto de conexões longas abertas (long-poll + SSE), `RELAY_MAX_ESPERAS`.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 pub const DIGITANDO_TTL: Duration = Duration::from_secs(6);
-const VIGIA_INTERVALO: Duration = Duration::from_millis(200);
 
 pub struct TempoReal {
     versao: watch::Sender<u64>,
@@ -89,37 +85,6 @@ impl TempoReal {
     pub fn proxima_expiracao(&self, sala: &str) -> Option<Duration> {
         let agora = Instant::now();
         self.com_digitando(|d| d.get(sala)?.values().min().map(|t| t.saturating_duration_since(agora)))
-    }
-
-    /// Tarefa de fundo: escrita de outra conexão (o Python, ou outra thread daqui) sobe a versão.
-    pub fn vigiar(self: &Arc<Self>, db: PathBuf) {
-        let eu = Arc::clone(self);
-        std::thread::Builder::new()
-            .name("vigia-banco".into())
-            .spawn(move || {
-                let mut ultima: Option<i64> = None;
-                let mut con = None;
-                loop {
-                    std::thread::sleep(VIGIA_INTERVALO);
-                    if con.is_none() {
-                        con = crate::auth::abrir(&db).map_err(|e| tracing::warn!("vigia: abrir banco: {e}")).ok();
-                    }
-                    let Some(c) = &con else { continue };
-                    match c.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) {
-                        Ok(v) => {
-                            if ultima.is_some_and(|u| u != v) {
-                                eu.avisar();
-                            }
-                            ultima = Some(v);
-                        }
-                        Err(e) => {
-                            tracing::warn!("vigia: {e}");
-                            con = None;
-                        }
-                    }
-                }
-            })
-            .expect("thread do vigia");
     }
 }
 

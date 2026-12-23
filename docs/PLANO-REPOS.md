@@ -9,7 +9,7 @@ O relay registra **que um repositório existe, a que sala pertence e onde foi me
 
 Não guarda o código, não espelha o repo e não escreve no GitHub.
 
-## 2. Modelo de dados (migração do `relay_server.py`; o `api/` em Rust segue o contrato)
+## 2. Modelo de dados
 
 ```sql
 CREATE TABLE repo (

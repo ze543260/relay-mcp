@@ -14,7 +14,7 @@ describe("urlLiveKit", () => {
 });
 
 describe("semServicoDeChamadas", () => {
-  it("só o 404 de rota inexistente (servidor só com o Python)", () => {
+  it("só o 404 de rota inexistente (servidor sem LiveKit)", () => {
     expect(semServicoDeChamadas(new ErroApi(404, "rota", null, null))).toBe(true);
     expect(semServicoDeChamadas(new ErroApi(404, "sala_invalida", null, null))).toBe(false);
     expect(semServicoDeChamadas(new ErroApi(502, "chamadas_indisponiveis", null, null))).toBe(false);

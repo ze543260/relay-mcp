@@ -1,0 +1,11 @@
+*
+!Cargo.toml
+!Cargo.lock
+!api
+!fluxos
+!cliente
+!frontend/design
+!frontend/dashboard.html
+!frontend/web
+frontend/web/node_modules
+frontend/web/e2e

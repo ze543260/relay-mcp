@@ -30,20 +30,12 @@ if [[ ! -f .env ]]; then
   echo "Configuração criada em $(pwd)/.env"
 fi
 
-docker compose up -d --build --wait --wait-timeout 180
+# Recria também o Caddy: ele só lê o Caddyfile quando começa.
+docker compose up -d --build --force-recreate --remove-orphans --wait --wait-timeout 180
 
 if [[ -n $email ]]; then
-  erros=$(mktemp); trap 'rm -f "$erros"' EXIT
-  # O relay-api ainda pode estar migrando o banco na primeira subida.
-  for _ in $(seq 15); do
-    link=$(docker compose exec -T relay-api relay-api convite-admin "$email" 2>"$erros" | grep '#') && break
-    sleep 2
-  done
-  if [[ -n ${link:-} ]]; then
-    printf '\nPronto. Abra este link para criar a conta de admin (vale 7 dias, uma vez só):\n\n  %s\n\n' "$link"
-  else
-    tail -1 "$erros" >&2; exit 1
-  fi
+  link=$(docker compose exec -T relay-api relay-api convite-admin "$email")
+  printf '\nPronto. Abra este link para criar a conta de admin (vale 7 dias, uma vez só):\n\n  %s\n\n' "$link"
 else
   echo "Relay no ar."
 fi

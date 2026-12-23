@@ -34,7 +34,7 @@ Ordem da pilha: `fazendo` primeiro, depois `pilha` (nulos no fim), prioridade, m
 
 ## 4. API
 
-> As três rotas `/pilha*` rodam no `api/` (Rust, `api/src/pilha.rs`); o esquema e as ligações com tarefas e pedidos de fluxo seguem no `relay_server.py`.
+> As rotas estão em `api/src/pilha.rs`.
 
 | Rota | Faz |
 |---|---|
@@ -70,7 +70,7 @@ Uma tarefa que já existe pode ser "executada por um fluxo" (`POST /tarefas/<id>
 
 ### 5.4 Executor
 
-O `relay_executor.py servir` passa a ler os pedidos com `ordem=pilha`: atende primeiro o que está no topo da pilha do agente, não o mais antigo. A aprovação continua por hash, no PC do dono; a pilha só decide a vez.
+O `relay executor servir` passa a ler os pedidos com `ordem=pilha`: atende primeiro o que está no topo da pilha do agente, não o mais antigo. A aprovação continua por hash, no PC do dono; a pilha só decide a vez.
 
 ### 5.5 Fluxos entre IAs
 

@@ -1,51 +1,78 @@
-//! relay-api: o pedaço do relay que já roda em Rust.
+//! Servidor do relay: API, tempo real, anexos e o web, num binário e num arquivo SQLite.
 //!
-//! Convive com o relay_server.py: o proxy (Caddy na VPS, Vite em dev) manda para cá só as rotas já migradas
-//! (hoje: `/chamadas*`, o login `/sessao`, as contas com senha `/conta*`, `/pilha*`, `GET /arquivos`,
-//! `GET /arquivos/{id}/info`, `/espacos*`, `/canais*`, `/agentes/{nome}/escopos`, `/salas`, `/mensagens*`, `/digitando`
-//! e `/leituras`); o resto segue no Python. Os dois leem o mesmo relay.sqlite, então token, sessão e cookie valem igual
-//! nos dois; o que o Python escreve acorda o SSE daqui pelo vigia de `PRAGMA data_version` (tempo_real.rs). Rotas migram uma a uma, conferidas pela suíte de contrato (tests/contrato).
+//! `relay-api [--host IP] [--porta N] [--tls-cert C --tls-key K [--porta-tls N]]`, mais os comandos `convite-admin`,
+//! `backup` e `saude`. A configuração vem do ambiente (README).
 
 mod acesso;
+mod agentes;
 mod arquivos;
-mod canais;
+mod artefatos;
 mod auth;
+mod busca;
+mod canais;
 mod chamadas;
 mod comum;
 mod contas;
+mod copia;
 mod correio;
 mod email;
 mod erro;
 mod esquema;
+mod esquema_base;
+mod estatico;
+mod faxina;
+mod fluxos;
+mod jira;
+mod limites;
 mod livekit;
+mod memoria;
 mod mensagens;
+mod perfil;
 mod pilha;
+mod presenca;
+mod reunioes;
 mod sessao;
+mod status;
+mod tarefas;
 mod tempo_real;
+mod textos;
+mod tls;
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::collections::HashMap;
+use std::io::IsTerminal;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::http::{header, HeaderValue};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use axum_server::tls_rustls::RustlsConfig;
+use axum_server::{Control, Handle};
+use clap::{Parser, Subcommand};
 use serde_json::json;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::task::JoinSet;
 use tower_http::limit::RequestBodyLimitLayer;
-use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::set_header::{SetRequestHeaderLayer, SetResponseHeaderLayer};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::erro::ErroHttp;
+/// Quanto as conexões abertas (tempo real, downloads) têm para terminar quando o servidor para.
+const DESPEDIDA: Duration = Duration::from_secs(3);
 
 pub struct Estado {
+    /// Onde o servidor escuta: um pedido que chega de um destes IPs saiu desta máquina (o Caddy).
+    pub enderecos: Vec<IpAddr>,
     pub db: PathBuf,
     pub token_mestre: String,
     pub livekit: livekit::LiveKit,
     pub livekit_publica: String,
-    /// relay_server.py, para mensagens de sistema na sala (ele é quem notifica o SSE).
-    pub relay_py: Option<String>,
     /// Chamadas em andamento (para avisar início e fim uma vez só). Some num restart: no pior caso, repete um aviso.
     pub chamadas: Mutex<HashMap<String, chamadas::EmCurso>>,
     /// Tentativas erradas de login por IP.
@@ -55,18 +82,54 @@ pub struct Estado {
     pub correio: correio::Correio,
     /// Endereço do web nos links dos e-mails (nunca o `Host` do pedido, que o cliente escolhe).
     pub url_publica: String,
-    /// `RELAY_CANAL_PRIVADO=1` libera criar canal privado (só depois da trava do relay_server.py em produção).
+    /// `RELAY_CANAL_PRIVADO=1` libera criar canal privado.
     pub canal_privado: bool,
-    /// Long-poll, SSE e "digitando" (as rotas de mensagem vieram do Python na Fase 0, PR 4).
+    /// Long-poll, SSE e "digitando".
     pub tempo_real: Arc<tempo_real::TempoReal>,
-    /// Pasta dos anexos (a mesma do Python): apagar mensagem apaga os arquivos dela.
+    /// Pasta dos anexos: apagar mensagem apaga os arquivos dela.
     pub pasta_arquivos: PathBuf,
-    /// Serviço de transcrição (transcricao/escriba.py), só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
+    /// Tamanho máximo de um anexo, em bytes.
+    pub arquivo_max: u64,
+    /// Build do web.
+    pub pasta_web: PathBuf,
+    /// Mensagens mais velhas que isto somem na faxina; 0 guarda para sempre.
+    pub retencao_dias: f64,
+    /// Sem `RELAY_JIRA_*`, a integração fica desligada.
+    pub jira: Option<jira::Jira>,
+    /// Serviço de transcrição, só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
     pub escriba: Option<String>,
     http: reqwest::Client,
 }
 
 impl Estado {
+    fn do_ambiente(enderecos: &[SocketAddr]) -> Result<Self, String> {
+        Ok(Self {
+            enderecos: enderecos.iter().map(SocketAddr::ip).collect(),
+            db: PathBuf::from(env("RELAY_DB", "relay.sqlite")),
+            token_mestre: env("RELAY_TOKEN", ""),
+            livekit: livekit::LiveKit::novo(
+                env("LIVEKIT_URL", "http://127.0.0.1:7880"),
+                env("LIVEKIT_API_KEY", ""),
+                env("LIVEKIT_API_SECRET", ""),
+            ),
+            livekit_publica: env("LIVEKIT_URL_PUBLICA", "/lk"),
+            chamadas: Mutex::default(),
+            limitador: sessao::Limitador::padrao(),
+            envios: sessao::Limitador::novo(5, Duration::from_secs(3600), Duration::from_secs(3600)),
+            correio: correio::Correio::do_ambiente().map_err(|e| format!("e-mail: {e}"))?,
+            url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
+            canal_privado: env("RELAY_CANAL_PRIVADO", "0") == "1",
+            tempo_real: Arc::new(tempo_real::TempoReal::novo(numero("RELAY_MAX_ESPERAS", 64)?)),
+            pasta_arquivos: PathBuf::from(env("RELAY_ARQUIVOS", "arquivos")),
+            arquivo_max: numero::<u64>("RELAY_ARQUIVO_MAX_MB", 25)? * 1024 * 1024,
+            pasta_web: PathBuf::from(env("RELAY_WEB", "frontend/web/dist")),
+            retencao_dias: numero("RELAY_RETENCAO_DIAS", 0.0)?,
+            jira: jira::Jira::do_ambiente(),
+            escriba: Some(env("RELAY_ESCRIBA_URL", "").trim_end_matches('/').to_owned()).filter(|u| !u.is_empty()),
+            http: tls::cliente(Duration::from_secs(5)),
+        })
+    }
+
     /// Pede ao escriba que entre na chamada da sala. Ele mesmo segue os metadados da sala: sai (e gera a ata)
     /// quando a transcrição é desligada ou quando só ele sobra na chamada.
     pub async fn chamar_escriba(&self, sala: &str) -> Result<(), String> {
@@ -76,23 +139,12 @@ impl Estado {
         if r.status().is_success() { Ok(()) } else { Err(format!("escriba respondeu {}", r.status())) }
     }
 
-    /// Acorda o SSE do relay_server.py depois de uma escrita feita aqui (o evento já está no banco; sem isto,
-    /// chegaria na próxima volta do SSE, em até 15 s).
-    pub async fn notificar(&self) {
-        let Some(base) = &self.relay_py else { return };
-        if let Err(e) = self.http.post(format!("{base}/interno/notificar")).bearer_auth(&self.token_mestre).send().await {
-            tracing::warn!("notificar o relay: {e}");
-        }
-    }
-
-    pub async fn avisar_sala(&self, sala: &str, texto: &str) {
-        let Some(base) = &self.relay_py else { return };
-        let corpo = json!({ "sala": sala, "de": "relay", "texto": texto });
-        let r = self.http.post(format!("{base}/mensagens")).bearer_auth(&self.token_mestre).json(&corpo).send().await;
-        match r {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => tracing::warn!("aviso na sala {sala}: relay respondeu {}", r.status()),
-            Err(e) => tracing::warn!("aviso na sala {sala}: {e}"),
+    /// Mensagem do relay na sala (início e fim de chamada, transcrição).
+    pub async fn avisar_sala(self: &Arc<Self>, sala: &str, texto: &str) {
+        let (na_sala, aviso) = (sala.to_owned(), texto.to_owned());
+        match comum::no_banco(self, move |con| comum::mensagem_sistema(con, &na_sala, &aviso)).await {
+            Ok(_) => self.tempo_real.avisar(),
+            Err(_) => tracing::warn!("aviso na sala {sala} não foi gravado"),
         }
     }
 }
@@ -101,17 +153,30 @@ fn env(nome: &str, padrao: &str) -> String {
     std::env::var(nome).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| padrao.to_owned())
 }
 
-pub fn rotas(estado: Arc<Estado>) -> Router {
+fn numero<T: FromStr>(nome: &str, padrao: T) -> Result<T, String> {
+    match std::env::var(nome).ok().filter(|v| !v.is_empty()) {
+        Some(v) => v.trim().parse().map_err(|_| format!("{nome} deve ser um número (veio {v:?})")),
+        None => Ok(padrao),
+    }
+}
+
+// ---------- rotas ----------
+
+/// Rotas que ainda leem o corpo inteiro por conta própria, com teto de 16 KB.
+fn contas_canais_e_chamadas(com_livekit: bool) -> Router<Arc<Estado>> {
     // Sem LiveKit configurado, as rotas de chamada nem existem: 404 `rota`, e o web esconde o botão.
-    let chamadas = Router::new()
-        .route("/chamadas", get(chamadas::listar))
-        .route("/chamadas/{sala}", get(chamadas::ver))
-        .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
-        .route("/chamadas/{sala}/transcricao", post(chamadas::transcricao))
-        .route("/chamadas/webhook", post(chamadas::webhook));
-    let normais = Router::new()
+    let chamadas = if com_livekit {
+        Router::new()
+            .route("/chamadas", get(chamadas::listar))
+            .route("/chamadas/{sala}", get(chamadas::ver))
+            .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
+            .route("/chamadas/{sala}/transcricao", post(chamadas::transcricao))
+            .route("/chamadas/webhook", post(chamadas::webhook))
+    } else {
+        Router::new()
+    };
+    chamadas
         .route("/chamadas/saude", get(|| async { Json(json!({ "ok": true, "servico": "relay-api", "versao": env!("CARGO_PKG_VERSION") })) }))
-        .merge(if estado.livekit.ligado() { chamadas } else { Router::new() })
         .route("/sessao", post(sessao::entrar).delete(sessao::sair))
         .route("/conta", get(contas::minha_conta))
         .route("/conta/senha", post(contas::trocar_senha))
@@ -122,11 +187,6 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/conta/convites", post(contas::convidar).get(contas::listar_convites))
         .route("/conta/convites/{id}", delete(contas::cancelar_convite))
         .route("/conta/contas", get(contas::listar_contas))
-        .route("/pilha", get(pilha::ver))
-        .route("/pilha/mover", post(pilha::mover))
-        .route("/pilha/proxima", post(pilha::proxima))
-        .route("/arquivos", get(arquivos::da_sala))
-        .route("/arquivos/{id}/info", get(arquivos::info))
         .route("/espacos", get(canais::espacos).post(canais::espaco_criar))
         .route("/espacos/{id}", patch(canais::espaco_renomear))
         .route("/espacos/{id}/agentes", get(canais::agentes_meus).post(canais::agente_criar))
@@ -139,102 +199,195 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .route("/canais/{nome}/membros/{membro}", delete(canais::canal_tirar))
         .route("/agentes/{nome}/escopos", get(canais::escopos_ver).put(canais::escopos_definir))
         .layer(RequestBodyLimitLayer::new(16 * 1024))
-        .layer(TimeoutLayer::with_status_code(axum::http::StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(15)));
-    // Mensagens: corpo de até 64 KB (o handler devolve o 413 do contrato) e sem o teto de 15 s, porque o
-    // long-poll espera até 300 s e o SSE fica aberto até 30 min.
-    let mensagens = mensagens::rotas()
-        .layer(axum::extract::DefaultBodyLimit::disable())
-        .layer(RequestBodyLimitLayer::new(256 * 1024));
-    normais
-        .merge(mensagens)
-        .fallback(|m: axum::http::Method, u: axum::http::Uri| async move {
-            ErroHttp::novo(axum::http::StatusCode::NOT_FOUND, "rota", format!("Rota {m} {} não existe.", u.path()))
-        })
+}
+
+/// Daqui para dentro, `X-Forwarded-For` é o IP de quem pediu, já conferido: o que o cliente escreve não vale.
+async fn marcar_ip(State(estado): State<Arc<Estado>>, ConnectInfo(par): ConnectInfo<SocketAddr>, mut pedido: Request, seguir: Next) -> Response {
+    let ip = sessao::ip_da_conexao(par.ip(), pedido.headers(), &estado.enderecos);
+    pedido.headers_mut().insert(sessao::IP_CONFERIDO, HeaderValue::from_str(&ip.to_string()).expect("IP é ASCII"));
+    seguir.run(pedido).await
+}
+
+fn prazo(segundos: u64) -> TimeoutLayer {
+    TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(segundos))
+}
+
+pub fn rotas(estado: Arc<Estado>) -> Router {
+    let rapidas = contas_canais_e_chamadas(estado.livekit.ligado())
+        .merge(agentes::rotas())
+        .merge(arquivos::rotas())
+        .merge(artefatos::rotas())
+        .merge(busca::rotas())
+        .merge(fluxos::rotas())
+        .merge(memoria::rotas())
+        .merge(perfil::rotas())
+        .merge(pilha::rotas())
+        .merge(reunioes::rotas())
+        .merge(status::rotas())
+        .merge(tarefas::rotas())
+        .layer(prazo(15));
+    // Long-poll (até 300 s), SSE (até 30 min) e anexos (o tempo depende da rede de quem pede) não têm teto.
+    let demoradas = mensagens::rotas().merge(reunioes::rota_de_espera()).merge(arquivos::rotas_de_conteudo());
+    rapidas
+        .merge(jira::rotas().layer(prazo(60)))
+        .merge(demoradas)
+        .fallback(estatico::servir)
+        .method_not_allowed_fallback(|m: Method, u: Uri| async move { comum::rota_inexistente(&m, u.path()) })
+        .layer(axum::middleware::from_fn_with_state(estado.clone(), marcar_ip))
         .layer(SetResponseHeaderLayer::overriding(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")))
         .with_state(estado)
 }
 
-/// `relay-api convite-admin <email>`: imprime o link do primeiro admin (ou de um novo, se alguém perdeu o acesso).
-/// Só quem já tem acesso ao servidor roda isto; o link vale 7 dias e funciona uma vez.
-fn comando_unico(estado: &Estado, comando: &str) -> i32 {
-    let email = std::env::args().nth(2).unwrap_or_default();
-    if comando != "convite-admin" || email.is_empty() {
-        eprintln!("uso: relay-api convite-admin <email>");
-        return 2;
+// ---------- linha de comando ----------
+
+#[derive(Parser)]
+#[command(version, about = "Servidor do relay")]
+struct Opcoes {
+    /// Endereço onde escutar. Sem --host e --porta, valem os de RELAY_API_ENDERECO (separados por vírgula)
+    #[arg(long)]
+    host: Option<IpAddr>,
+    /// Porta [padrão: 8790]
+    #[arg(long)]
+    porta: Option<u16>,
+    /// Certificado em PEM (ex.: de `tailscale cert <máquina>.ts.net`)
+    #[arg(long, requires = "tls_key")]
+    tls_cert: Option<PathBuf>,
+    /// Chave do certificado, em PEM
+    #[arg(long, requires = "tls_cert")]
+    tls_key: Option<PathBuf>,
+    /// HTTPS nesta porta, com o HTTP seguindo em --porta
+    #[arg(long, requires = "tls_cert")]
+    porta_tls: Option<u16>,
+    #[command(subcommand)]
+    comando: Option<Comando>,
+}
+
+#[derive(Subcommand)]
+enum Comando {
+    /// Imprime o link do primeiro admin, ou de um novo se alguém perdeu o acesso (vale 7 dias, uma vez só)
+    ConviteAdmin { email: String },
+    /// Escreve na saída padrão um .tar.gz com o banco e os anexos; pode rodar com o servidor no ar
+    Backup,
+    /// Termina com código 0 se o servidor deste ambiente responde
+    Saude,
+}
+
+/// Onde escutar: `--host` e `--porta`, ou os endereços de `RELAY_API_ENDERECO`.
+fn enderecos(o: &Opcoes) -> Result<Vec<SocketAddr>, String> {
+    let do_ambiente = env("RELAY_API_ENDERECO", "");
+    if o.host.is_some() || o.porta.is_some() || do_ambiente.is_empty() {
+        return Ok(vec![SocketAddr::new(o.host.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), o.porta.unwrap_or(8790))]);
     }
-    match contas::convite_de_admin(estado, &email) {
-        Ok(link) => {
-            println!("{link}");
-            0
-        }
-        Err(motivo) => {
-            eprintln!("{motivo}");
-            1
-        }
+    do_ambiente.split(',').map(|e| e.trim().parse().map_err(|_| format!("RELAY_API_ENDERECO inválido: {e:?}"))).collect()
+}
+
+async fn saude(endereco: SocketAddr) -> Result<(), String> {
+    let mut destino = endereco;
+    if destino.ip().is_unspecified() {
+        destino.set_ip(Ipv4Addr::LOCALHOST.into());
+    }
+    let r = tls::cliente(Duration::from_secs(3)).get(format!("http://{destino}/chamadas/saude")).send().await.map_err(|e| e.to_string())?;
+    if r.status().is_success() { Ok(()) } else { Err(format!("o relay respondeu {}", r.status())) }
+}
+
+/// O ouvinte e o endereço de verdade: com porta 0, quem escolhe a porta é o sistema.
+fn abrir_porta(endereco: SocketAddr) -> Result<(TcpListener, SocketAddr), String> {
+    let abrir = || {
+        let ouvinte = TcpListener::bind(endereco)?;
+        ouvinte.set_nonblocking(true)?;
+        let aberto = ouvinte.local_addr()?;
+        Ok((ouvinte, aberto))
+    };
+    abrir().map_err(|e: std::io::Error| format!("abrir {endereco}: {e}"))
+}
+
+async fn pedido_de_parada() {
+    let mut term = signal(SignalKind::terminate()).expect("SIGTERM");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
     }
 }
 
+async fn servir(estado: Arc<Estado>, o: &Opcoes, enderecos: Vec<SocketAddr>) -> Result<(), String> {
+    let certificado = o.tls_cert.as_deref().zip(o.tls_key.as_deref()).map(|(c, k)| tls::servidor(c, k)).transpose()?;
+    // Com certificado e sem --porta-tls, tudo é HTTPS; com ela, o HTTP segue nas portas de sempre.
+    let (abertas, seguras) = match (&certificado, o.porta_tls) {
+        (None, _) => (enderecos, Vec::new()),
+        (Some(_), None) => (Vec::new(), enderecos),
+        (Some(_), Some(porta)) => {
+            let seguras = enderecos.iter().map(|e| SocketAddr::new(e.ip(), porta)).collect();
+            (enderecos, seguras)
+        }
+    };
+
+    let (controle, mut servidores) = (Control::new(), JoinSet::new());
+    let falha = |e: std::io::Error| format!("servidor: {e}");
+    let primeiro_pedido = Duration::from_secs(30);
+    for endereco in abertas {
+        let app = rotas(estado.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let (ouvinte, endereco) = abrir_porta(endereco)?;
+        let servidor = axum_server::from_tcp(ouvinte).map_err(falha)?;
+        servidores.spawn(servidor.handle(Handle::with_control(controle.clone())).first_request_timeout(primeiro_pedido).serve(app));
+        tracing::info!("relay em http://{endereco}");
+    }
+    for (endereco, tls) in seguras.into_iter().zip(certificado.iter().cycle()) {
+        // Como um proxy faria: é o que liga o `Secure` do cookie.
+        let https = SetRequestHeaderLayer::overriding(HeaderName::from_static("x-forwarded-proto"), HeaderValue::from_static("https"));
+        let app = rotas(estado.clone()).layer(https).into_make_service_with_connect_info::<SocketAddr>();
+        let (ouvinte, endereco) = abrir_porta(endereco)?;
+        let servidor = axum_server::from_tcp_rustls(ouvinte, RustlsConfig::from_config(tls.clone())).map_err(falha)?;
+        servidores.spawn(servidor.handle(Handle::with_control(controle.clone())).first_request_timeout(primeiro_pedido).serve(app));
+        tracing::info!("relay em https://{endereco}");
+    }
+
+    faxina::iniciar(estado);
+    tokio::spawn(async move {
+        pedido_de_parada().await;
+        controle.graceful_shutdown(Some(DESPEDIDA));
+    });
+    while let Some(fim) = servidores.join_next().await {
+        fim.map_err(|e| e.to_string())?.map_err(falha)?;
+    }
+    Ok(())
+}
+
+async fn rodar(o: Opcoes) -> Result<(), String> {
+    let enderecos = enderecos(&o)?;
+    if let Some(Comando::Saude) = o.comando {
+        return saude(enderecos[0]).await;
+    }
+    let estado = Arc::new(Estado::do_ambiente(&enderecos)?);
+    if let Some(Comando::Backup) = o.comando {
+        let saida = std::io::stdout().lock();
+        if saida.is_terminal() {
+            return Err("mande a saída para um arquivo: relay-api backup > relay.tar.gz".into());
+        }
+        return copia::escrever(&estado.db, &estado.pasta_arquivos, saida);
+    }
+    if o.comando.is_none() && estado.token_mestre.is_empty() && enderecos.iter().any(|e| !e.ip().is_loopback()) {
+        return Err("defina RELAY_TOKEN para expor fora do localhost".into());
+    }
+    esquema::preparar(&estado.db).map_err(|e| format!("preparar o banco {}: {e}", estado.db.display()))?;
+    if let Some(Comando::ConviteAdmin { email }) = &o.comando {
+        println!("{}", contas::convite_de_admin(&estado, email)?);
+        return Ok(());
+    }
+    servir(estado, &o, enderecos).await
+}
+
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "relay_api=info".into()))
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
         .init();
-
-    let token_mestre = env("RELAY_TOKEN", "");
-    let endereco: SocketAddr = env("RELAY_API_ENDERECO", "127.0.0.1:8791").parse().expect("RELAY_API_ENDERECO inválido");
-    if !endereco.ip().is_loopback() && token_mestre.is_empty() {
-        eprintln!("defina RELAY_TOKEN para expor fora do localhost");
-        std::process::exit(2);
+    match rodar(Opcoes::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(motivo) => {
+            eprintln!("{motivo}");
+            ExitCode::FAILURE
+        }
     }
-    let estado = Arc::new(Estado {
-        db: PathBuf::from(env("RELAY_DB", "relay.sqlite")),
-        token_mestre,
-        livekit: livekit::LiveKit::novo(
-            env("LIVEKIT_URL", "http://127.0.0.1:7880"),
-            env("LIVEKIT_API_KEY", ""),
-            env("LIVEKIT_API_SECRET", ""),
-        ),
-        livekit_publica: env("LIVEKIT_URL_PUBLICA", "/lk"),
-        relay_py: std::env::var("RELAY_PY_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
-        chamadas: Mutex::new(HashMap::new()),
-        limitador: sessao::Limitador::padrao(),
-        envios: sessao::Limitador::novo(5, Duration::from_secs(3600), Duration::from_secs(3600)),
-        correio: correio::Correio::do_ambiente().unwrap_or_else(|e| {
-            eprintln!("e-mail: {e}");
-            std::process::exit(2)
-        }),
-        canal_privado: env("RELAY_CANAL_PRIVADO", "0") == "1",
-        tempo_real: Arc::new(tempo_real::TempoReal::novo(env("RELAY_MAX_ESPERAS", "64").parse().unwrap_or(64))),
-        pasta_arquivos: PathBuf::from(env("RELAY_ARQUIVOS", "arquivos")),
-        url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
-        escriba: std::env::var("RELAY_ESCRIBA_URL").ok().filter(|v| !v.is_empty()).map(|v| v.trim_end_matches('/').to_owned()),
-        http: reqwest::Client::builder().timeout(Duration::from_secs(5)).build().expect("cliente HTTP"),
-    });
-    if !estado.db.exists() {
-        eprintln!("banco não encontrado: {} (o relay_server.py cria e migra o esquema)", estado.db.display());
-        std::process::exit(2);
-    }
-    if let Err(e) = contas::migrar(&estado.db) {
-        eprintln!("criar tabelas de conta: {e}");
-        std::process::exit(2);
-    }
-    if let Err(e) = esquema::migrar(&estado.db) {
-        eprintln!("migrar esquema (espaços e canais): {e}");
-        std::process::exit(2);
-    }
-
-    if let Some(comando) = std::env::args().nth(1) {
-        std::process::exit(comando_unico(&estado, &comando));
-    }
-
-    estado.tempo_real.vigiar(estado.db.clone());
-
-    let ouvinte = tokio::net::TcpListener::bind(endereco).await.expect("abrir porta");
-    tracing::info!("relay-api em http://{endereco} (LiveKit {})", estado.livekit.url_interna);
-    axum::serve(ouvinte, rotas(estado).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await
-        .expect("servidor");
 }

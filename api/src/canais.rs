@@ -197,7 +197,7 @@ fn conhece(con: &Connection, p: &Perfil, nome: &str) -> Resultado<bool> {
 fn exigir_pessoa_no_espaco(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str) -> Resultado<String> {
     let papel = exigir_no_espaco(con, p, espaco)?;
     let eu = p.nome.clone().unwrap_or_default();
-    if !comum::humano_confirmado(con, quem)? {
+    if comum::humano_confirmado(con, quem)?.is_none() {
         return Err(proibido("Só uma pessoa, com a própria conta, cria e revoga agentes."));
     }
     if papel == "convidado" {
@@ -705,7 +705,7 @@ fn pode_gerir_agente(con: &Connection, quem: &Quem, alvo: &str, mudar: bool) -> 
         con.query_row("SELECT dono FROM agente WHERE nome=?", [alvo], |r| r.get(0)).optional().map_err(erro_db)?;
     match dono {
         None => Err(erro(StatusCode::NOT_FOUND, "agente_inexistente", "Agente não existe.")),
-        Some(d) if d.is_some() && d == quem.nome && comum::humano_confirmado(con, quem)? => Ok(()),
+        Some(d) if d.is_some() && d == quem.nome && comum::humano_confirmado(con, quem)?.is_some() => Ok(()),
         Some(_) => Err(proibido("Só o dono do agente ou o admin mexe nos escopos.")),
     }
 }

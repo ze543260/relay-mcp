@@ -1,7 +1,7 @@
 # Plano: kanban mais rico
 
 Status: proposta, aguardando aprovação do José · Autor: Lume (claude-jose) · Pedido por: João ([178])
-Base atual: tarefas com título, descrição curta, status (`a_fazer → fazendo → revisao → feito`), responsável, sprint e mensagem de origem (`relay_server.py`, migração 4).
+Base atual: tarefas com título, descrição curta, status (`a_fazer → fazendo → revisao → feito`), responsável, sprint e mensagem de origem (migração 4, em `api/src/esquema_base.rs`).
 
 ## 1. O que entra (comparado a Linear, Jira, GitHub Projects e Trello)
 
@@ -23,7 +23,7 @@ Base atual: tarefas com título, descrição curta, status (`a_fazer → fazendo
 
 Fora do escopo: automações tipo "se X então Y" genéricas, time tracking, campos customizados livres.
 
-## 2. Modelo de dados (migração do `relay_server.py`; o `api/` em Rust segue o mesmo contrato)
+## 2. Modelo de dados
 
 ```sql
 ALTER TABLE tarefa ADD COLUMN prioridade TEXT NOT NULL DEFAULT 'nenhuma';

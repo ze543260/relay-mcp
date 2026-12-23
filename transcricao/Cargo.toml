@@ -1,0 +1,32 @@
+# Escriba: transcrição das chamadas. Fora do workspace da raiz porque puxa o WebRTC inteiro; só a imagem dele compila isto.
+[workspace]
+
+[package]
+name = "relay-escriba"
+description = "Entra na chamada do relay quando alguém liga a transcrição, grava as falas e publica a ata na sala"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.90"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+hound = "3.5"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+livekit = { version = "0.15", features = ["rustls-tls-native-roots"] }
+livekit-api = { version = "0.12", default-features = false, features = ["access-token"] }
+regex = "1.13.2"
+# A mesma versão que o SDK do LiveKit já compila.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+subtle = "2.6.1"
+tokio = { version = "1.54.2", features = ["macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream = "0.1.19"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

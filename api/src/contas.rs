@@ -15,20 +15,20 @@
 //! - Login: `POST /sessao` `{usuario, senha}` (nome ou e-mail), em `sessao.rs`.
 //!
 //! A conta é presa ao `agente` de mesmo nome (tipo humano, sem token): sessão, papel de admin e revogação
-//! continuam valendo igual no relay_server.py. Senha em argon2id; links com 256 bits, guardados só como sha256,
+//! valem igual nas duas formas de entrar. Senha em argon2id; links com 256 bits, guardados só como sha256,
 //! de uso único, no fragmento da URL (`#…`, não vai a log nem a `Referer`).
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
+use axum::Json;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -47,8 +47,7 @@ const SENHA_MAX: usize = 128;
 const EMAIL_MAX: usize = 254;
 const TOKEN_MAX: usize = 128;
 
-pub fn migrar(db: &std::path::Path) -> Result<(), rusqlite::Error> {
-    let con = auth::abrir(db)?;
+pub fn migrar(con: &Connection) -> Result<(), rusqlite::Error> {
     con.execute_batch(
         "CREATE TABLE IF NOT EXISTS conta (
            nome TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, senha_hash TEXT NOT NULL,
@@ -217,17 +216,13 @@ fn exigir_convidador(con: &Connection, quem: &Quem, espaco: Option<&str>) -> Res
             }
         }
         crate::canais::exigir_admin_espaco(con, &p, e)?;
-        if quem.mestre || crate::comum::humano_confirmado(con, quem)? {
+        if quem.mestre || crate::comum::humano_confirmado(con, quem)?.is_some() {
             return Ok(());
         }
     } else if quem.admin {
         return Ok(());
     }
     Err(ErroHttp::novo(StatusCode::FORBIDDEN, "proibido", "Só admin convida."))
-}
-
-fn ip_de(par: Option<Extension<ConnectInfo<SocketAddr>>>, headers: &HeaderMap) -> IpAddr {
-    ip_cliente(par.map(|Extension(ConnectInfo(p))| p), headers)
 }
 
 fn embrulhar(r: Resultado<Response>) -> Response {
@@ -522,11 +517,10 @@ fn convite_valido(con: &Connection, token: &str) -> Resultado<Option<Convite>> {
 
 pub async fn ver_convite(
     State(estado): State<Arc<Estado>>,
-    par: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     corpo: Bytes,
 ) -> Response {
-    let ip = ip_de(par, &headers);
+    let ip = ip_cliente(&headers);
     if let Some(r) = barrar(&estado.limitador, ip) {
         return r;
     }
@@ -548,11 +542,10 @@ pub async fn ver_convite(
 
 pub async fn aceitar_convite(
     State(estado): State<Arc<Estado>>,
-    par: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     corpo: Bytes,
 ) -> Response {
-    let ip = ip_de(par, &headers);
+    let ip = ip_cliente(&headers);
     if let Some(r) = barrar(&estado.limitador, ip) {
         return r;
     }
@@ -649,11 +642,10 @@ async fn aceitar_(estado: &Arc<Estado>, ip: IpAddr, headers: &HeaderMap, corpo: 
 
 pub async fn esqueci(
     State(estado): State<Arc<Estado>>,
-    par: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     corpo: Bytes,
 ) -> Response {
-    let ip = ip_de(par, &headers);
+    let ip = ip_cliente(&headers);
     if let Some(r) = barrar(&estado.envios, ip) {
         return r;
     }
@@ -723,11 +715,10 @@ async fn esqueci_(estado: &Arc<Estado>, corpo: &[u8]) -> Resultado<Response> {
 
 pub async fn redefinir(
     State(estado): State<Arc<Estado>>,
-    par: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     corpo: Bytes,
 ) -> Response {
-    let ip = ip_de(par, &headers);
+    let ip = ip_cliente(&headers);
     if let Some(r) = barrar(&estado.limitador, ip) {
         return r;
     }
@@ -796,11 +787,10 @@ pub async fn minha_conta(State(estado): State<Arc<Estado>>, headers: HeaderMap) 
 
 pub async fn trocar_senha(
     State(estado): State<Arc<Estado>>,
-    par: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     corpo: Bytes,
 ) -> Response {
-    let ip = ip_de(par, &headers);
+    let ip = ip_cliente(&headers);
     if let Some(r) = barrar(&estado.limitador, ip) {
         return r;
     }

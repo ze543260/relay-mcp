@@ -1,4 +1,0 @@
-livekit==1.4.0
-livekit-api==2.1.0
-aiohttp==3.14.5
-numpy==2.5.5

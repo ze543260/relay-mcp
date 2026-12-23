@@ -1,21 +1,11 @@
-# Na VM: /srv/vm/compose.yaml. Relay da equipe só na tailnet (IP tailscale da VM).
-# relay (Python) atende quase tudo; relay-api (Rust) já atende /chamadas* (com o LiveKit para a mídia), /sessao, /conta*, /pilha*,
-# GET /arquivos, GET /arquivos/*/info, /espacos*, /canais*, /agentes/*/escopos, /salas, /mensagens*, /digitando e /leituras. As rotas do Caddy no host estão no README (seção relay-api).
+# Na VM: /srv/vm/compose.yaml. As rotas do Caddy no host estão no README (seção Deploy na VM).
 services:
-  relay:
-    build: ./relay
-    env_file: ./relay/servidor.env
-    environment:
-      RELAY_DB: /dados/relay.sqlite
-      RELAY_ARQUIVOS: /dados/arquivos
-      TZ: America/Sao_Paulo
-    volumes: [./relay/dados:/dados]
-    ports: ["100.112.90.56:8790:8790"]
-    restart: unless-stopped
-    mem_limit: 1g
-
+  # Servidor (api/) e web.
   relay-api:
-    build: ./api
+    build:
+      context: ./relay/app
+      dockerfile: deploy/Dockerfile
+      args: { WEB: pronto }
     env_file:
       - ./relay/servidor.env
       - ./livekit/livekit.env
@@ -23,6 +13,8 @@ services:
       - path: ./relay/smtp.env
         required: false
     environment:
+      # 8791: Caddy do host e webhook do LiveKit. 8790: agentes e app direto pela tailnet, e o resto das rotas do Caddy.
+      RELAY_API_ENDERECO: 127.0.0.1:8791,100.112.90.56:8790
       # Links dos e-mails de convite e de senha.
       RELAY_URL_PUBLICA: https://relay.rzone.stream
       # Envio pelo OCI Email Delivery (a OCI bloqueia a porta 25 de saída da VM).
@@ -30,26 +22,22 @@ services:
       SMTP_PORTA: "587"
       SMTP_TLS: starttls
       EMAIL_DE: Relay <relay@rzone.stream>
-      RELAY_DB: /dados/relay.sqlite
-      # Apagar mensagem apaga os anexos do disco (mesma pasta do Python).
-      RELAY_ARQUIVOS: /dados/arquivos
-      RELAY_API_ENDERECO: 127.0.0.1:8791
       LIVEKIT_URL: http://127.0.0.1:7880
       LIVEKIT_URL_PUBLICA: /lk
-      RELAY_PY_URL: http://100.112.90.56:8790
       RELAY_ESCRIBA_URL: http://127.0.0.1:8794
       TZ: America/Sao_Paulo
     volumes: [./relay/dados:/dados]
-    # Dono do relay.sqlite (o Python também escreve como 1000); com cap_drop ALL, root não escreveria.
+    # Dono do relay.sqlite; com cap_drop ALL, root não escreveria.
     user: "1000:1000"
-    # Rede do host: fala com o LiveKit em 127.0.0.1 e o Caddy (no host) chega em 127.0.0.1:8791.
+    # Rede do host: fala com o LiveKit e o escriba em 127.0.0.1, e o Caddy (no host) chega nele.
     network_mode: host
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    depends_on: [relay, livekit]
+    depends_on: [livekit]
+    # No boot, a 8790 só abre depois que a tailnet sobe: até lá o processo sai e o Docker tenta de novo.
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 512m
 
   livekit:
     image: livekit/livekit-server:v1.9.1
@@ -68,7 +56,7 @@ services:
     env_file: [./relay/servidor.env, ./livekit/livekit.env]
     environment:
       LIVEKIT_URL: ws://127.0.0.1:7880
-      RELAY_PY_URL: http://100.112.90.56:8790
+      RELAY_URL: http://127.0.0.1:8791
       ESCRIBA_ENDERECO: 127.0.0.1:8794
       ESCRIBA_MODELO: ggml-small-q5_1.bin
       ESCRIBA_THREADS: "3"

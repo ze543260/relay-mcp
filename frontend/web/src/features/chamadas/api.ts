@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api, ErroApi } from "@/shared/api/cliente";
 
-// Servidas pelo relay-api (Rust). Onde ele não existe (só o Python), /chamadas responde 404 "rota" e a UI some.
+// Sem LiveKit configurado no servidor, /chamadas responde 404 "rota" e a UI some.
 
 export interface ParticipanteChamada {
   nome: string;

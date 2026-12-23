@@ -3,7 +3,7 @@
 Design system próprio do Relay, compartilhado entre o dashboard web e o app Android.
 
 - **Fonte única:** [`frontend/design/tokens.json`](../frontend/design/tokens.json): cores (claro/escuro), paleta dos agentes, raios, espaços, tipografia, alvo de toque, movimento e regras de uso.
-- **Gerador:** `python3 frontend/design/gerar.py` escreve:
+- **Gerador:** `cargo run -p relay-design` escreve:
   - `frontend/web/src/styles/tokens.css`: custom properties (`:root`, `prefers-color-scheme`, `[data-theme]`);
   - `frontend/web/src/styles/tokens.ts`: valores usados em JS (paleta dos agentes, movimento);
   - `frontend/android/.../ui/tema/Tokens.kt`: `Color`, `Dp` e `Sp` para o `TemaRelay`.
@@ -34,6 +34,6 @@ Design system próprio do Relay, compartilhado entre o dashboard web e o app And
 ## Mudando um token
 
 1. Edite `frontend/design/tokens.json`.
-2. `python3 frontend/design/gerar.py`
+2. `cargo run -p relay-design`
 3. Web: `cd frontend/web && npm run build`. Android: `cd frontend/android && ./gradlew assembleRelease`.
 4. Confira em `/ds`.

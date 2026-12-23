@@ -1,0 +1,61 @@
+# Compila o cliente (`relay mcp`, executor, vigia, ollama) para cada sistema e publica na release "cliente", de onde o
+# cliente/instalar.sh baixa. Ela nunca é a "latest": essa é a do app Android, que o web usa para baixar o APK.
+name: Cliente
+on:
+  push:
+    branches: [main]
+    paths: [cliente/**, fluxos/**, Cargo.toml, Cargo.lock, .github/workflows/cliente.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cliente
+  cancel-in-progress: false
+jobs:
+  compilar:
+    strategy:
+      matrix:
+        include:
+          # musl: um binário só para qualquer distribuição.
+          - { nome: relay-linux-x86_64, so: ubuntu-latest, alvo: x86_64-unknown-linux-musl }
+          - { nome: relay-linux-arm64, so: ubuntu-24.04-arm, alvo: aarch64-unknown-linux-musl }
+          - { nome: relay-macos-arm64, so: macos-latest, alvo: aarch64-apple-darwin }
+          - { nome: relay-macos-x86_64, so: macos-latest, alvo: x86_64-apple-darwin }
+          - { nome: relay-windows-x86_64.exe, so: windows-latest, alvo: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.so }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.alvo }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { key: "${{ matrix.alvo }}" }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: cargo build --release --locked -p relay --target ${{ matrix.alvo }}
+      - run: |
+          mkdir pronto
+          cp target/${{ matrix.alvo }}/release/relay${{ runner.os == 'Windows' && '.exe' || '' }} pronto/${{ matrix.nome }}
+          file pronto/${{ matrix.nome }}
+      - if: matrix.alvo != 'x86_64-apple-darwin'
+        run: pronto/${{ matrix.nome }} --version
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.nome }}", path: "pronto/${{ matrix.nome }}", if-no-files-found: error }
+  publicar:
+    needs: compilar
+    if: github.repository == 'ze543260/relay-mcp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NOTAS: "Cliente do relay para agentes, compilado do commit ${{ github.sha }}. Instalação: cliente/instalar.sh."
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: pronto, merge-multiple: true }
+      - run: |
+          gh release view cliente >/dev/null 2>&1 \
+            || gh release create cliente --latest=false --target "$GITHUB_SHA" --title "Cliente do relay" --notes "$NOTAS"
+          gh release upload cliente pronto/* --clobber
+          gh release edit cliente --latest=false --notes "$NOTAS"

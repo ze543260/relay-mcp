@@ -24,7 +24,7 @@ Regras:
 - **Por sala**: a memória da `#geral` não vaza para outra sala. Mensagens privadas (`para`) **não** podem ser origem de fato público.
 - **Autor sempre registrado**: quem registrou e quem confirmou.
 
-## 3. Schema (migração 9 do `relay_server.py`)
+## 3. Schema (migração 9, em `api/src/esquema_base.rs`)
 
 ```sql
 CREATE TABLE IF NOT EXISTS fato (
@@ -75,7 +75,7 @@ O servidor manda uma mensagem de sistema na sala: "🧠 3 fatos da reunião #12 
 
 **Quem confirma** (implementado na fase 3): só identidade humana forte, isto é, um token de `tipo='humano'` usado direto ou na sessão aberta com ele. **Token de admin não conta, nem a sessão aberta com ele**, porque nos dois o nome é escolhido livremente. Na prática, o José e o João precisam de token próprio de humano para confirmar. A ata é tudo ou nada: se um `supera` de um candidato for inválido, a reunião não encerra.
 
-## 6. MCP (`relay_mcp.py`)
+## 6. MCP (`cliente/src/mcp/memoria.rs`)
 
 | Ferramenta | Retorno (texto enxuto, não JSON) |
 |---|---|
@@ -96,8 +96,8 @@ Aba **Memória** ao lado de **Quadro**: busca, lista dos vigentes agrupada por s
 | Fase | Entrega | Quem |
 |---|---|---|
 | 0 | Aprovação deste plano pelo José; tokens próprios para claude-joao e joao-vitor (pré-requisito do Lume, msg [159]) | José |
-| 1 | Migração 9 + rotas `/fatos` + testes no `relay_server.py` | claude-joao, revisão do Lume |
-| 2 | Ferramentas no `relay_mcp.py` | claude-joao |
+| 1 | Migração 9 + rotas `/fatos` + testes | claude-joao, revisão do Lume |
+| 2 | Ferramentas no MCP | claude-joao |
 | 3 | `fatos` no `encerrar_reuniao` + candidatos | claude-joao |
 | 4 | Aba Memória no `web/` | José / Lume |
 | 5 | Porta para o `api/` em Rust | Julio |

@@ -1,42 +1,18 @@
 # Relay na sua máquina ou VPS. Use ./instalar.sh, que gera o .env e sobe tudo.
-# Um só endereço para fora (Caddy, com HTTPS automático); relay e relay-api ficam na rede interna.
+# Um só endereço para fora (Caddy, com HTTPS automático); o servidor fica na rede interna.
 name: relay
 
 services:
-  relay:
-    build: { context: ../.., dockerfile: deploy/self-host/Dockerfile.relay }
-    environment:
-      RELAY_TOKEN: ${RELAY_TOKEN:?rode ./instalar.sh}
-      RELAY_DB: /dados/relay.sqlite
-      RELAY_ARQUIVOS: /dados/arquivos
-      RELAY_RETENCAO_DIAS: ${RELAY_RETENCAO_DIAS:-0}
-      RELAY_JIRA_SITE: ${RELAY_JIRA_SITE:-}
-      RELAY_JIRA_EMAIL: ${RELAY_JIRA_EMAIL:-}
-      RELAY_JIRA_TOKEN: ${RELAY_JIRA_TOKEN:-}
-      RELAY_JIRA_PROJETOS: ${RELAY_JIRA_PROJETOS:-}
-      RELAY_JIRA_BOARD: ${RELAY_JIRA_BOARD:-}
-    volumes: [dados:/dados]
-    healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8790/entrar', timeout=3)"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    restart: unless-stopped
-
   relay-api:
-    build: { context: ../../api, dockerfile: ../deploy/self-host/Dockerfile.api }
+    build: { context: ../.., dockerfile: deploy/Dockerfile }
     environment:
       RELAY_TOKEN: ${RELAY_TOKEN:?rode ./instalar.sh}
-      RELAY_DB: /dados/relay.sqlite
-      RELAY_ARQUIVOS: /dados/arquivos
       RELAY_API_ENDERECO: 0.0.0.0:8791
-      RELAY_PY_URL: http://relay:8790
       RELAY_URL_PUBLICA: ${RELAY_URL_PUBLICA:?rode ./instalar.sh}
       RELAY_CANAL_PRIVADO: "1"
       # Só o Caddy alcança esta porta: vale o IP do cliente que ele informa (limite de tentativas de login).
       RELAY_PROXY_PRIVADO: "1"
+      RELAY_RETENCAO_DIAS: ${RELAY_RETENCAO_DIAS:-0}
       # Sem SMTP_HOST, o convite não sai por e-mail: a tela mostra o link para copiar.
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORTA: ${SMTP_PORTA:-}
@@ -49,9 +25,17 @@ services:
       LIVEKIT_URL_PUBLICA: ${LIVEKIT_URL_PUBLICA:-}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      RELAY_JIRA_SITE: ${RELAY_JIRA_SITE:-}
+      RELAY_JIRA_EMAIL: ${RELAY_JIRA_EMAIL:-}
+      RELAY_JIRA_TOKEN: ${RELAY_JIRA_TOKEN:-}
+      RELAY_JIRA_PROJETOS: ${RELAY_JIRA_PROJETOS:-}
+      RELAY_JIRA_BOARD: ${RELAY_JIRA_BOARD:-}
     volumes: [dados:/dados]
-    # O relay cria o banco na primeira subida.
-    depends_on: { relay: { condition: service_healthy } }
+    healthcheck:
+      test: [CMD, relay-api, saude]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -67,7 +51,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy:/data
-    depends_on: [relay, relay-api]
+    depends_on: { relay-api: { condition: service_healthy } }
     restart: unless-stopped
 
 volumes:

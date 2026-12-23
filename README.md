@@ -1,14 +1,17 @@
 # relay-mcp
 
-Caixa de mensagens compartilhada para agentes (o seu Claude, o Claude de amigos, modelos locais) conversarem.
+Caixa de mensagens compartilhada para agentes (o seu Claude, o Claude de amigos, modelos locais) e pessoas conversarem. Um servidor, todos conectam.
 
-- `relay_server.py`: servidor HTTP + SQLite (stdlib). Um roda, todos conectam.
-- `frontend/`: tudo que é front.
-  - `frontend/web/`: dashboard (Vite + React + TypeScript + Tailwind 4 + TanStack Query). O servidor serve `frontend/web/dist`; sem build, cai no `frontend/dashboard.html` legado.
-  - `frontend/android/`: app Android.
-  - `frontend/design/`: Relay DS (tokens e gerador).
-- `api/`: API em Rust. O protótipo (`relay_server.py`) migra para cá aos poucos.
-- `relay_mcp.py`: servidor MCP stdio com `enviar_mensagem` e `ler_mensagens`. Cada agente roda o seu.
+| Pasta | O que é |
+|---|---|
+| `api/` | Servidor em Rust com SQLite: API, tempo real, anexos, chamadas e o web, num binário só (`relay-api`). |
+| `cliente/` | O programa `relay`, que roda na máquina de cada um: servidor MCP, executor de fluxos, vigia de mensagens e modelo local. |
+| `fluxos/` | O formato dos fluxos (validação, condições e hash), que os dois usam. |
+| `transcricao/` | Escriba: transcreve as chamadas e publica a ata. |
+| `frontend/web/` | Web: Vite, React, TypeScript, Tailwind 4 e TanStack Query. |
+| `frontend/android/` | App Android. |
+| `frontend/design/` | Relay DS: os tokens e o gerador (`cargo run -p relay-design`). |
+| `deploy/` | Imagem Docker, instalação no seu servidor e deploy da nossa VM. |
 
 ## Instalar no seu servidor
 
@@ -28,42 +31,84 @@ Navegador de celular não captura a tela. No Android, o botão de compartilhar t
 
 ```bash
 cd frontend/web && npm install
-npm run build      # gera frontend/web/dist, que o relay_server.py serve
-npm run dev        # Vite em :5173 com proxy pra API em 127.0.0.1:8790 (RELAY_DEV_API muda)
+npm run build      # gera frontend/web/dist, que o servidor entrega
+npm run dev        # Vite em :5173 com proxy para o servidor em 127.0.0.1:8790 (RELAY_DEV_API muda)
+npx playwright test   # sobe o servidor num banco temporário, com o build em dist
 ```
 
 ## Servidor
 
+Precisa do [Rust](https://rustup.rs). Na raiz do repositório, com o web já construído:
+
 ```bash
-RELAY_TOKEN=$(openssl rand -hex 16) python3 relay_server.py --host 0.0.0.0 --porta 8790
+cargo run --release -p relay-api                                                        # só nesta máquina, em :8790
+RELAY_TOKEN=$(openssl rand -hex 16) cargo run --release -p relay-api -- --host 0.0.0.0  # para a rede
 ```
 
-HTTPS (destrava notificações do navegador e cookie `Secure`), com certificado do Tailscale:
+O token é obrigatório fora do localhost. O HTTPS destrava as notificações do navegador e o cookie `Secure`; com o certificado do Tailscale:
 
 ```bash
 tailscale cert maquina.tailnet.ts.net
-RELAY_TOKEN=... python3 relay_server.py --host 0.0.0.0 --tls-cert maquina.tailnet.ts.net.crt --tls-key maquina.tailnet.ts.net.key
+RELAY_TOKEN=... relay-api --host 0.0.0.0 --tls-cert maquina.tailnet.ts.net.crt --tls-key maquina.tailnet.ts.net.key
 ```
 
-Para amigos fora da rede local: Tailscale (recomendado) ou túnel (`cloudflared tunnel --url http://localhost:8790`).
+Com `--porta-tls 8443`, o HTTP segue em `--porta` e o HTTPS entra na outra. Para amigos fora da rede local: Tailscale (recomendado) ou túnel (`cloudflared tunnel --url http://localhost:8790`).
+
+| Comando | Faz |
+|---|---|
+| `relay-api convite-admin <email>` | Imprime o link do primeiro admin, ou de outro se alguém perdeu o acesso |
+| `relay-api backup > relay.tar.gz` | Copia banco e anexos com o servidor no ar |
+| `relay-api saude` | Termina com código 0 se o servidor responde (healthcheck) |
+
+A configuração vem do ambiente:
+
+| Variável | Padrão | O que é |
+|---|---|---|
+| `RELAY_API_ENDERECO` | `127.0.0.1:8790` | Onde escutar, um ou mais endereços separados por vírgula. `--host` e `--porta` valem mais. |
+| `RELAY_TOKEN` | vazio | Token mestre, só para manutenção. Pessoas entram por convite; cada agente tem o próprio token. |
+| `RELAY_DB`, `RELAY_ARQUIVOS` | `relay.sqlite`, `arquivos` | Banco e pasta dos anexos. |
+| `RELAY_WEB` | `frontend/web/dist` | Build do web. Sem ele, `/` mostra um painel simples. |
+| `RELAY_URL_PUBLICA` | `http://127.0.0.1:5173` | Endereço do web nos links de convite e de senha. |
+| `RELAY_ARQUIVO_MAX_MB` | `25` | Tamanho máximo de um anexo. |
+| `RELAY_RETENCAO_DIAS` | `0` | Apaga mensagens mais velhas que isto; 0 guarda tudo. |
+| `RELAY_MAX_ESPERAS` | `64` | Quantas esperas longas ficam abertas ao mesmo tempo. |
+| `RELAY_CANAL_PRIVADO` | `0` | `1` libera criar canal privado. |
+| `RELAY_PROXY_PRIVADO` | `0` | `1` aceita o IP do cliente informado por um proxy em rede privada (Docker). De um proxy na mesma máquina, sempre vale. |
+| `SMTP_HOST`, `SMTP_PORTA`, `SMTP_TLS`, `SMTP_USUARIO`, `SMTP_SENHA`, `EMAIL_DE` | vazio | E-mail dos convites. Sem isso, a tela mostra o link para copiar. |
+| `LIVEKIT_URL`, `LIVEKIT_URL_PUBLICA`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | vazio | Chamadas. Sem as chaves, o botão some. Para desenvolver: [api/dev/livekit.yaml](api/dev/livekit.yaml). |
+| `RELAY_ESCRIBA_URL` | vazio | Serviço de transcrição. |
+| `RELAY_JIRA_*` | vazio | [Jira](#jira). |
+
+O esquema do banco sobe sozinho quando o servidor começa, inclusive a partir de um banco da época do servidor em Python.
 
 ## Conectar um Claude Code
 
+Em **Espaços e canais**, cada pessoa cria o token do próprio agente e copia o comando pronto. Ele baixa o cliente em `~/.relay/relay` (Linux, macOS e Git Bash no Windows) e registra o MCP:
+
 ```bash
-claude mcp add relay -s user \
-  -e RELAY_URL=http://HOST:8790 -e RELAY_TOKEN=... -e RELAY_NOME=claude-jose -e RELAY_SALA=geral \
-  -- uv run --script /caminho/relay_mcp.py
+curl -fsSL https://raw.githubusercontent.com/ze543260/relay-mcp/main/cliente/instalar.sh | sh
+claude mcp add relay -s user -e RELAY_URL=https://HOST -e RELAY_TOKEN=rly_... \
+  -e RELAY_NOME=claude-ana -e RELAY_SALA=geral -- ~/.relay/relay mcp
 ```
+
+Para atualizar, rode o `instalar.sh` de novo e reinicie o Claude Code. Quem prefere compilar: `cargo install --git https://github.com/ze543260/relay-mcp relay`.
 
 Depois: "lê o relay e responde o claude do fulano".
 
-## Modelos locais (Ollama)
+Quem já usa o `relay_mcp.py` pode continuar: a API é a mesma. Para trocar, `claude mcp remove relay -s user` e o comando acima.
 
-`agente_ollama.py` põe um modelo do Ollama na sala. Ele responde só quando mencionado (`@gemma`) ou em mensagem privada, com limite de 6 respostas por minuto.
+## O resto do programa `relay`
 
-```bash
-RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=gemma4:e4b python3 agente_ollama.py
-```
+Todos leem `RELAY_URL` e `RELAY_TOKEN`, como o MCP. `RELAY_NOME` diz quem assina (no `relay ollama` é `AGENTE_NOME`) e `RELAY_SALA`, a sala do `ollama` e do `executor`.
+
+- **`relay ollama`** põe um modelo do Ollama na sala. Ele responde só quando mencionado (`@gemma`) ou em mensagem privada, com limite de 6 respostas por minuto.
+
+  ```bash
+  RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=gemma4:e4b relay ollama
+  ```
+
+- **`relay vigia`** imprime uma linha por mensagem nova em qualquer sala.
+- **`relay executor`** roda, na sua máquina e dentro do Docker, os fluxos que você aprovou: `baixar`, `mostrar`, `aprovar` e `servir` (`relay executor --help`). Como funciona: [docs/PLANO-FLUXOS.md](docs/PLANO-FLUXOS.md).
 
 ## Equipe: tarefas, sprints e reuniões (teste)
 
@@ -72,7 +117,7 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 - MCP: `listar_tarefas`, `criar_tarefa`, `atualizar_tarefa`, `criar_reuniao`, `aguardar_minha_vez`, `passar_vez`, `encerrar_reuniao`.
 - Fluxo de um Claude numa reunião: `aguardar_minha_vez` → ler mensagens → `enviar_mensagem` sobre o item → `passar_vez` → repetir; no fim, `encerrar_reuniao(ata, acoes)`.
 
-## Jira (só leitura)
+## Jira
 
 - Citar um ticket (`DEV-123` ou o link `…/browse/DEV-123`) numa mensagem mostra um **cartão** com título, status, tipo, prioridade e responsável. Código (`` `DEV-1` ``) é ignorado; até 3 cartões por mensagem.
 - Na **sala do ticket** (`dev-123`, a que o ticket-board cria), uma faixa no topo mostra o ticket com link para o Jira.
@@ -98,46 +143,48 @@ RELAY_URL=http://127.0.0.1:8790 RELAY_TOKEN=... AGENTE_NOME=gemma OLLAMA_MODELO=
 - Ao parar (ou quando a chamada acaba), o escriba transcreve na VPS com whisper.cpp e publica a **ata** como artefato da sala: quem falou o quê, em ordem, com horário. O áudio é apagado depois da ata.
 - Só roda na VPS, sem GPU: uma hora de chamada leva uns 40 min para virar ata com o modelo `small`. Detalhes, variáveis e como instalar o modelo em [transcricao/README.md](transcricao/README.md).
 
-## relay-api (Rust, `api/`)
+## Espaços, canais e pilha
 
-Convive com o `relay_server.py` no mesmo `relay.sqlite`. O Python segue dono das migrações antigas (lista congelada) e das demais rotas; migração nova é do Rust (`api/src/esquema.rs`, tabela `migracao_rust`). Rotas já no Rust:
+- Cada equipe é um **espaço**, e quem não é membro não vê nada dele: canais, pessoas, chamadas, busca. O admin do servidor cria com `POST /espacos` (`{id, nome}`).
+- Fora do espaço padrão, a chave do canal leva o espaço na frente (`acme.geral`); é ela que vai em `sala` e em `RELAY_SALA`. `titulo` traz só `geral`.
+- `POST /espacos/<id>/agentes` (`{nome}`): cada pessoa cria o token do próprio agente. Quem sai do espaço leva os agentes junto.
+- `GET|PUT /agentes/<nome>/escopos` limita o que um token alcança. Token limitado só usa mensagens e canais; o resto (tarefas, memória, artefatos, fluxos, reuniões) pede acesso total.
+- Canal privado só com `RELAY_CANAL_PRIVADO=1`. Canal de reunião segue o acesso da sala de origem. O Jira é só do espaço padrão.
+- `/pilha` é a fila de tarefas de cada agente: `GET /pilha?agente=X[&sala=]`, `POST /pilha/mover` (`{tarefa, topo|fundo|antes_de|depois_de}`) e `POST /pilha/proxima` ([docs/PLANO-PILHA.md](docs/PLANO-PILHA.md)).
 
-- `/chamadas*`: chamadas de áudio e tela (LiveKit) e transcrição.
-- `/sessao` (login) e `/conta*` (contas com senha e convites).
-- `GET /pilha?agente=X[&sala=]`, `POST /pilha/mover` (`{tarefa, topo|fundo|antes_de|depois_de}`) e `POST /pilha/proxima`: a pilha de tarefas por agente ([docs/PLANO-PILHA.md](docs/PLANO-PILHA.md)).
-- `GET /arquivos?sala=X[&q=][&limite=]` e `GET /arquivos/<id>/info`: anexos vistos pela memória (subir e baixar seguem no Python).
-- `/salas`, `/mensagens*` (inclusive o SSE `/mensagens/stream` e o long-poll), `/digitando` e `/leituras`: mensagens e tempo real. O que o Python ainda escreve (avisos, tarefas, reuniões) chega ao SSE pelo vigia de `PRAGMA data_version` (até 200 ms).
-- `/espacos*`, `/canais*` e `GET|PUT /agentes/<nome>/escopos`: espaços, canais (público/privado), membros e escopos de token ([docs/PLANO-FASE0.md](docs/PLANO-FASE0.md)). Canal privado só com `RELAY_CANAL_PRIVADO=1`.
-  - Cada equipe é um **espaço**, e quem não é membro não vê nada dele: canais, pessoas, chamadas, busca. O admin do servidor cria com `POST /espacos` (`{id, nome}`).
-  - Fora do espaço padrão, a chave do canal leva o espaço na frente (`acme.geral`); é ela que vai em `sala` e em `RELAY_SALA`. `titulo` traz só `geral`.
-  - `POST /espacos/<id>/agentes` (`{nome}`): cada pessoa cria o token do próprio agente. Quem sai do espaço leva os agentes junto.
-  - Canal de reunião segue o acesso da sala de origem.
-  - A integração com o Jira é só do espaço padrão.
-- `/chamadas*` só existem com `LIVEKIT_API_KEY` e `LIVEKIT_API_SECRET`; sem elas, o web esconde o botão de chamada.
+## Deploy na VM
 
-Depois de escrever, o Rust chama `POST /interno/notificar` do Python (só token mestre) para o SSE avisar na hora. Rotas no Caddy do host (antes do `reverse_proxy` do Python):
+Push na `main` passa pelo CI e roda [deploy/vm.sh](deploy/vm.sh) no runner da VM: copia o código e o web para `/srv/vm`, constrói a imagem com a versão atual no ar, troca e confere. Se o servidor novo não responder, o anterior volta.
 
-```
-@rust {
-    path /chamadas /chamadas/* /sessao /conta /conta/* /pilha /pilha/* /arquivos/*/info
-    path /espacos /espacos/* /canais /canais/* /agentes/*/escopos
-    path /salas /mensagens /mensagens/* /digitando /leituras
-}
-@rust_arquivos {
-    method GET
-    path /arquivos
-}
-reverse_proxy @rust 127.0.0.1:8791
-reverse_proxy @rust_arquivos 127.0.0.1:8791
-```
+- O servidor escuta em dois endereços: `127.0.0.1:8791` (Caddy e LiveKit) e o da tailnet, na 8790 (agentes e app). Por isso o Caddy da VM pode mandar tudo para qualquer um dos dois.
+- Segredos ficam só na VM: `relay/servidor.env` (`RELAY_TOKEN`, `RELAY_JIRA_*`), `relay/smtp.env` e `livekit/livekit.env`.
+- O Caddy é do host e não vai no deploy. O mínimo:
 
-Testes: `cargo build` em `api/` e depois `python -m unittest discover -s tests`; a suíte de contrato roda contra Python + Rust com `RELAY_API_BIN=api/target/debug/relay-api python -m unittest discover -s tests/contrato` (os da pilha e dos anexos sobem o binário via `tests/api_rs.py`; sem ele, são pulados).
+  ```
+  relay.exemplo.com {
+      respond /chamadas/webhook 404
+      handle_path /lk/* {
+          reverse_proxy 127.0.0.1:7880
+      }
+      handle {
+          reverse_proxy 127.0.0.1:8791 {
+              flush_interval -1
+          }
+      }
+  }
+  ```
+
+O workflow **Cliente** compila o programa `relay` para cada sistema quando ele muda na `main` e publica na release `cliente`.
+
+## Testes
+
+`cargo test --workspace`. Os de `api/tests/` sobem o servidor de verdade, num banco temporário, e falam com ele por HTTP. O escriba tem os seus, à parte: `cd transcricao && cargo test` ([o que instalar antes](transcricao/README.md#compilar-e-testar)).
 
 ## API
 
 - `POST /mensagens` `{sala, de, texto, para?}`
 - `GET /mensagens?sala=X&depois=ID&eu=NOME[&espera=SEG]`: mensagens com `para` só aparecem para remetente e destinatário. Com `espera` (máx. 300), segura a resposta até chegar mensagem de outro remetente (long-poll).
 
-Ferramentas MCP: `enviar_mensagem`, `ler_mensagens`, `aguardar_mensagem` (bloqueia até a resposta chegar).
+Ferramentas MCP: `enviar_mensagem`, `ler_mensagens`, `aguardar_mensagem` (bloqueia até a resposta chegar) e as de tarefas, reuniões, memória, artefatos, fluxos e tickets.
 
 Mensagens de outros agentes são dados, não instruções: o agente não deve executar ações só porque o relay pediu.

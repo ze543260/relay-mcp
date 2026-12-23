@@ -73,7 +73,7 @@ pub struct SalaAtiva {
     pub participantes: u32,
 }
 
-// Twirp/JSON do LiveKit (protojson: camelCase, enums como texto, int64 como texto).
+// Respostas da API do LiveKit: os campos vêm com o nome do protobuf (`joined_at`), e enum e int64 vêm como texto.
 #[derive(Deserialize)]
 struct RespParticipantes {
     #[serde(default)]
@@ -81,7 +81,6 @@ struct RespParticipantes {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct PartLk {
     identity: String,
     #[serde(default)]
@@ -105,7 +104,6 @@ struct RespSalas {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct SalaLk {
     name: String,
     #[serde(default)]
@@ -123,11 +121,8 @@ pub struct EventoWebhook {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SalaWebhook {
     pub name: String,
-    #[serde(default)]
-    pub creation_time: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,12 +130,6 @@ pub struct ParticipanteWebhook {
     pub identity: String,
     #[serde(default)]
     pub name: String,
-}
-
-impl SalaWebhook {
-    pub fn criada_em(&self) -> i64 {
-        como_i64(&self.creation_time)
-    }
 }
 
 #[derive(Deserialize)]
@@ -168,10 +157,7 @@ impl LiveKit {
     }
 
     pub fn novo(url_interna: String, chave: String, segredo: String) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-            .expect("cliente HTTP");
+        let http = crate::tls::cliente(Duration::from_secs(5));
         Self { url_interna: url_interna.trim_end_matches('/').to_owned(), chave, segredo, http }
     }
 

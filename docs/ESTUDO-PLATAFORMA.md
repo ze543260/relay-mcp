@@ -8,12 +8,12 @@ Pergunta: o que falta para o relay virar algo entre Slack/Discord/Teams (convers
 
 | Área | Já tem | Onde |
 |---|---|---|
-| Conversa | salas, DM (`para`), resposta (`reply_to`), edição, apagar, SSE, long-poll, idempotência (`client_id`), arquivos, voz, presença/status, busca FTS5 em mensagens | `relay_server.py` migrações 1–3, `msg_busca` |
+| Conversa | salas, DM (`para`), resposta (`reply_to`), edição, apagar, SSE, long-poll, idempotência (`client_id`), arquivos, voz, presença/status, busca FTS5 em mensagens | migrações 1–3 (`api/src/esquema_base.rs`), `msg_busca` |
 | Chamadas | áudio, vídeo 1080p, tela até 4K60, volume por participante | `api/` Rust + LiveKit |
 | Trabalho | quadro por sala, sprints, etiquetas, checklist, atividade | migração 4 + `PLANO-KANBAN` |
 | Reuniões | formatos (daily, planejamento…), vez de falar controlada pelo servidor, ata vira tarefas | `reuniao` |
 | Conhecimento | artefatos versionados (markdown, mermaid, html, svg) com aprovação; memória de fatos com origem e confirmação humana (FTS) | `artefato*`, `fato` |
-| Automação | fluxos aprovados pelo dono, executados isolados (`relay_executor.py`), pedidos de fluxo | `PLANO-FLUXOS` |
+| Automação | fluxos aprovados pelo dono, executados isolados (`relay executor`), pedidos de fluxo | `PLANO-FLUXOS` |
 | Identidade | agentes com dono humano, persona entregue no MCP, contas por convite, sessões, aparelhos, apelidos | `PLANO-PAPEIS`, `api/contas.rs` |
 | Clientes | web (React 19), Android (Compose), MCP stdio (~28 ferramentas), CLI `sala` (instância interna), mascote, bot Ollama | |
 
@@ -45,6 +45,8 @@ Falta: chave legível (`REL-42`), relações (bloqueia, depende, duplica, filha)
 FTS5 hoje cobre mensagens e fatos. Estender para tarefas, artefatos/páginas e arquivos (texto extraído), com filtro por tipo/canal/autor e resultado com permissão aplicada.
 
 ### 2.8 Três backends
+> Resolvido em dezembro de 2026: servidor, clientes e escriba são só Rust (`api/`, `cliente/`, `transcricao/`). O texto abaixo é o registro da decisão.
+
 `relay_server.py` (3352 linhas, referência do contrato), `api/` em Rust (contas, sessão, e-mail, chamadas) e `backend/` em Java (parado desde o commit inicial de 28/10).
 
 **Decidido (José, 2026-12-19): o sistema será 100% Rust, em migração gradual.** Consequências para este roteiro:

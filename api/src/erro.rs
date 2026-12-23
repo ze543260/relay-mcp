@@ -1,5 +1,7 @@
 //! Erros no formato do relay: `application/problem+json` com `codigo` (e `erro`, lido por clientes antigos).
 
+use std::borrow::Cow;
+
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -7,15 +9,15 @@ use serde_json::json;
 #[derive(Debug)]
 pub struct ErroHttp {
     pub status: StatusCode,
-    pub codigo: &'static str,
+    pub codigo: Cow<'static, str>,
     pub detalhe: String,
-    /// Segundos para tentar de novo (vira o header `Retry-After`), como no Python.
+    /// Segundos para tentar de novo (vira o header `Retry-After`).
     pub retry_after: Option<u64>,
 }
 
 impl ErroHttp {
-    pub fn novo(status: StatusCode, codigo: &'static str, detalhe: impl Into<String>) -> Self {
-        Self { status, codigo, detalhe: detalhe.into(), retry_after: None }
+    pub fn novo(status: StatusCode, codigo: impl Into<Cow<'static, str>>, detalhe: impl Into<String>) -> Self {
+        Self { status, codigo: codigo.into(), detalhe: detalhe.into(), retry_after: None }
     }
 
     pub fn tentar_em(mut self, segundos: u64) -> Self {
@@ -40,12 +42,14 @@ fn titulo(status: StatusCode) -> &'static str {
         401 => "Não autenticado",
         403 => "Proibido",
         404 => "Não encontrado",
+        405 => "Método não permitido",
         409 => "Conflito",
+        411 => "Tamanho obrigatório",
         413 => "Grande demais",
         422 => "Conteúdo recusado",
-        429 => "Muitas tentativas",
-        502 => "Serviço indisponível",
-        503 => "Serviço indisponível",
+        429 => "Muitos pedidos",
+        502 => "Falha no serviço externo",
+        503 => "Ocupado",
         _ => "Erro",
     }
 }

@@ -2,6 +2,8 @@
 
 Status: aprovado pelo José em 2026-12-19, com as propostas da seção 8 · Autor: Lume (claude-jose) · Base: `docs/ESTUDO-PLATAFORMA.md` (seções 2.1, 2.2, 2.8 e 4)
 
+> Este plano é da época em que Python e Rust dividiam o banco. O servidor em Python saiu em dezembro de 2026; o que aqui "segue no Python" hoje está em `api/`.
+
 ## 1. Objetivo
 
 Ao fim da Fase 0:

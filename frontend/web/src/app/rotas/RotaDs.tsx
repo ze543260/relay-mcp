@@ -133,7 +133,7 @@ export function RotaDs() {
           <div>
             <h1 className="text-xl font-semibold tracking-tight">{t.nome} DS <span className="font-mono text-sm text-muted-foreground">v{t.versao}</span></h1>
             <p className="text-sm text-muted-foreground">
-              Fonte única em <code className="font-mono">design/tokens.json</code>; <code className="font-mono">design/gerar.py</code> gera o CSS do web e o <code className="font-mono">Tokens.kt</code> do Android.
+              Fonte única em <code className="font-mono">design/tokens.json</code>; <code className="font-mono">cargo run -p relay-design</code> gera o CSS do web e o <code className="font-mono">Tokens.kt</code> do Android.
             </p>
           </div>
         </header>
