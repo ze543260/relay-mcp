@@ -8,19 +8,7 @@ umask 077
 mkdir -p "$pasta"
 destino="$pasta/relay-$(date +%Y%m%d-%H%M%S).tar.gz"
 trap 'rm -f "$destino.parcial"' EXIT
-# VACUUM INTO dá uma cópia íntegra mesmo com gente escrevendo; copiar o .sqlite direto, não.
-docker compose exec -T relay python - > "$destino.parcial" <<'PY'
-import os, sqlite3, sys, tarfile, tempfile
-with tempfile.TemporaryDirectory(dir="/dados") as d:
-    copia = os.path.join(d, "relay.sqlite")
-    con = sqlite3.connect("/dados/relay.sqlite")
-    con.execute("VACUUM INTO ?", (copia,))
-    con.close()
-    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as t:
-        t.add(copia, "relay.sqlite")
-        if os.path.isdir("/dados/arquivos"):
-            t.add("/dados/arquivos", "arquivos")
-PY
+docker compose exec -T relay-api relay-api backup > "$destino.parcial"
 mv "$destino.parcial" "$destino"
 echo "$destino"
 ls -1t "$pasta"/relay-*.tar.gz | tail -n +15 | xargs -r rm -f --

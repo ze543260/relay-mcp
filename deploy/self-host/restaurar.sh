@@ -7,9 +7,10 @@ cd "$(dirname "$0")"
 tar -tzf "$arquivo" relay.sqlite >/dev/null || { echo "Esse arquivo não é um backup do Relay." >&2; exit 1; }
 echo "Cópia do estado atual:"
 ./backup.sh ./backups/antes-de-restaurar
-docker compose stop caddy relay-api relay
-docker compose run --rm -T --no-deps relay sh -c '
+docker compose stop caddy relay-api
+docker compose run --rm -T --no-deps relay-api sh -c '
   set -e
+  rm -rf /dados/.novo
   mkdir /dados/.novo && tar -xzf - -C /dados/.novo
   rm -rf /dados/relay.sqlite /dados/relay.sqlite-wal /dados/relay.sqlite-shm /dados/arquivos
   mv /dados/.novo/* /dados/ && rmdir /dados/.novo' < "$arquivo"

@@ -159,7 +159,7 @@ export const useConvidarParaEspaco = () =>
 export const useCancelarConviteEspaco = () =>
   useMudar((id: number) => api<void>(`/conta/convites/${id}`, { metodo: "DELETE" }), "convites");
 
-/** Quanto o token do agente alcança. Tarefas, memória e artefatos ainda exigem acesso total (rotas no Python). */
+/** Quanto o token do agente alcança. Tarefas, memória e artefatos exigem acesso total. */
 export const ACESSOS = { total: null, conversa: ["canal:ler", "canal:escrever"], leitura: ["canal:ler"] } as const;
 export type Acesso = keyof typeof ACESSOS;
 
@@ -194,11 +194,13 @@ export const useRevogarMeuAgente = () =>
 /** Canal onde o agente começa: o #geral do espaço. */
 export const salaInicial = (espaco: string): string => (espaco === ESPACO_PADRAO ? "geral" : `${espaco}.geral`);
 
-/** Comando pronto para o Claude Code: baixa o cliente deste servidor e registra o MCP. */
+const INSTALADOR = "https://raw.githubusercontent.com/ze543260/relay-mcp/main/cliente/instalar.sh";
+
+/** Comando pronto para o Claude Code: baixa o cliente do relay (~/.relay/relay) e registra o MCP. */
 export function comandoMcp(origem: string, espaco: string, nome: string, token: string): string {
   return [
-    `mkdir -p ~/.relay && curl -fsS ${origem}/relay_mcp.py -o ~/.relay/relay_mcp.py && \\`,
+    `curl -fsSL ${INSTALADOR} | sh && \\`,
     `claude mcp add relay -s user -e RELAY_URL=${origem} -e RELAY_TOKEN=${token} \\`,
-    `  -e RELAY_NOME=${nome} -e RELAY_SALA=${salaInicial(espaco)} -- uv run --script ~/.relay/relay_mcp.py`,
+    `  -e RELAY_NOME=${nome} -e RELAY_SALA=${salaInicial(espaco)} -- ~/.relay/relay mcp`,
   ].join("\n");
 }

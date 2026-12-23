@@ -1,50 +1,34 @@
 #!/usr/bin/env bash
-# Deploy do relay na VM, rodado pelo runner self-hosted (.github/workflows/deploy.yml) a partir do checkout.
-# Espelha o ~/dev/oracle-vm/deploy.sh, mas local: copia código + web para /srv/vm e sobe o compose.
-# Segredos (relay/servidor.env, livekit/livekit.env) e dados (relay/dados) ficam na VM e nunca são tocados.
-# Se a checagem de saúde falhar, volta a cópia anterior do código e sobe de novo.
+# Deploy do relay na VM, rodado pelo runner self-hosted (.github/workflows/deploy.yml) a partir do checkout, com o web
+# já construído. Copia o código para /srv/vm, sobe o compose e confere; se algo falhar, volta a versão anterior.
+# Segredos (relay/servidor.env, relay/smtp.env, livekit/livekit.env) e dados (relay/dados) ficam na VM: daqui, só o dono
+# dos arquivos de dados é acertado.
 set -euo pipefail
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 D=${RELAY_VM_DIR:-/srv/vm}
 SAUDE=${RELAY_SAUDE_URL:-http://100.112.90.56:8790/}
-ANTES=$(mktemp -d)
-trap 'rm -rf "$ANTES"' EXIT
+MODELO=$D/transcricao/modelos/ggml/ggml-small-q5_1.bin
+ESCRIBA_UID=$(id -u) ESCRIBA_GID=$(id -g)
+export ESCRIBA_UID ESCRIBA_GID
 
-for f in "$D/relay/servidor.env" "$D/livekit/livekit.env"; do
-  [[ -f $f ]] || { echo "::error::falta $f na VM (crie com o deploy.sh manual uma vez)"; exit 1; }
+for f in relay/servidor.env livekit/livekit.env; do
+  [[ -f $D/$f ]] || { echo "::error::falta $D/$f na VM (ver README, Deploy na VM)"; exit 1; }
 done
 
-# Cópia de segurança do que está no ar (só código/config, sem dados nem segredos).
-mkdir -p "$D/relay/app" "$D/api" "$D/livekit" "$D/transcricao/app" "$D/transcricao/dados" "$D/transcricao/modelos/ggml"
-cp -r --preserve=timestamps "$D/compose.yaml" "$D/relay/Dockerfile" "$D/livekit/livekit.yaml" "$ANTES/" 2>/dev/null || true
-cp -r --preserve=timestamps "$D/relay/app" "$ANTES/app"
-cp -r --preserve=timestamps "$D/transcricao/app" "$ANTES/transcricao"
-[[ -d $D/api ]] && cp -r --preserve=timestamps "$D/api" "$ANTES/api"
+# ---------- cópia do que está no ar ----------
+# relay/Dockerfile e api são de quando o servidor era em Python: saem no primeiro deploy sem ele.
+TROCA=(compose.yaml livekit/livekit.yaml relay/app relay/Dockerfile api transcricao/app)
+ANTES=$(mktemp -d)
+trap 'rm -rf "$ANTES"' EXIT
+for p in "${TROCA[@]}"; do
+  [[ -e $D/$p ]] || continue
+  mkdir -p "$ANTES/$(dirname "$p")"
+  cp -r --preserve=timestamps "$D/$p" "$ANTES/$p"
+done
+era_python() { grep -q '^  relay:' "$ANTES/compose.yaml" 2>/dev/null; }
 
-servicos=(relay)
-rsync -rlt "$SRC/deploy/compose.yaml" "$D/"
-rsync -rlt "$SRC/deploy/relay/Dockerfile" "$D/relay/"
-rsync -rlt "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
-mkdir -p "$D/relay/app/frontend/web"
-rsync -rlt "$SRC/relay_server.py" "$SRC/relay_fluxos.py" "$SRC/relay_jira.py" "$D/relay/app/"
-# avatares/ pode ter arquivos postos à mão na VM (fora do repo): o --delete não os apaga (P = protect), mas o build ainda os atualiza.
-rsync -rlt --delete --filter "P avatares/" "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
-# Servido em /relay_mcp.py: é o que o comando de "Meus agentes" baixa.
-cp "$SRC/relay_mcp.py" "$D/relay/app/frontend/web/dist/"
-if [[ -f $SRC/transcricao/escriba.py ]]; then
-  rsync -rlt --delete --exclude __pycache__ --exclude README.md "$SRC/transcricao/" "$D/transcricao/app/"
-  [[ -f $D/transcricao/modelos/ggml/ggml-small-q5_1.bin ]] && servicos+=(escriba) \
-    || echo "::warning::sem o modelo em $D/transcricao/modelos/ggml: escriba não sobe (ver transcricao/README.md)"
-fi
-export ESCRIBA_UID=$(id -u) ESCRIBA_GID=$(id -g)
-if [[ -d $SRC/api ]]; then
-  rsync -rlt --delete --exclude target --exclude dev "$SRC/api/" "$D/api/"
-  servicos+=(relay-api livekit)
-else
-  echo "::warning::sem api/ neste commit: relay-api e LiveKit ficam como estão"
-fi
+compose() { docker compose --project-directory "$D" -f "${ARQUIVO:-$D/compose.yaml}" "$@"; }
 
-subir() { (cd "$D" && docker compose up -d --build "$@"); }
 saudavel() {
   for _ in $(seq 30); do
     curl -fsS -o /dev/null --max-time 3 "$SAUDE" && return 0
@@ -53,21 +37,70 @@ saudavel() {
   return 1
 }
 
-subir "${servicos[@]}"
-if saudavel; then
-  (cd "$D" && docker compose ps)
-  docker image prune -f >/dev/null
-  echo "deploy ok: $(cd "$SRC" && git rev-parse --short HEAD)"
-  exit 0
+restaurar_arquivos() {
+  for p in "${TROCA[@]}"; do
+    rm -rf "${D:?}/$p"
+    [[ ! -e $ANTES/$p ]] || cp -r --preserve=timestamps "$ANTES/$p" "$D/$p"
+  done
+}
+
+# Antes da troca: a versão anterior continua no ar, só os arquivos voltam.
+desistir() {
+  echo "::error::$1; a versão anterior segue no ar"
+  restaurar_arquivos
+  exit 1
+}
+
+# Depois da troca: o servidor novo sai antes de o anterior subir, porque os dois usam a mesma porta.
+voltar() {
+  # O log do servidor fica na VM (`docker compose logs`): o do Actions é público.
+  echo "::error::$1; voltando a versão anterior"
+  compose rm -sf relay-api || true
+  restaurar_arquivos
+  ! era_python || servicos+=(relay)
+  compose up -d --build "${servicos[@]}" || true
+  saudavel && echo "a versão anterior voltou" || echo "::error::a versão anterior também não respondeu"
+  exit 1
+}
+
+# ---------- arquivos da versão nova ----------
+mkdir -p "$D"/relay/app/{deploy,frontend/web} "$D"/relay/dados "$D"/livekit "$D"/transcricao/{app,dados,modelos/ggml}
+rsync -rlt "$SRC/deploy/compose.yaml" "$D/"
+rsync -rlt "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
+rsync -rlt "$SRC"/{Cargo.toml,Cargo.lock} "$D/relay/app/"
+rsync -rlt "$SRC"/deploy/Dockerfile{,.dockerignore} "$D/relay/app/deploy/"
+rsync -rlt --delete "$SRC"/{api,fluxos,cliente} "$D/relay/app/"
+rsync -rlt --delete "$SRC"/frontend/{design,dashboard.html} "$D/relay/app/frontend/"
+# avatares/ pode ter arquivos postos à mão na VM (fora do repo): o --delete não os apaga (P = protect), mas o build ainda os atualiza.
+rsync -rlt --delete --filter "P avatares/***" "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
+rsync -rlt --delete --exclude target --exclude README.md "$SRC/transcricao/" "$D/transcricao/app/"
+rm -rf "$D/api" "$D/relay/Dockerfile" "$D"/relay/app/*.py
+
+servicos=(relay-api livekit)
+if [[ -f $MODELO ]]; then servicos+=(escriba); else
+  echo "::warning::sem $MODELO: o escriba não sobe (ver transcricao/README.md)"
 fi
 
-echo "::error::relay não respondeu em $SAUDE; voltando a versão anterior"
-rm -rf "$D/relay/app" && cp -r --preserve=timestamps "$ANTES/app" "$D/relay/app"
-[[ -d $ANTES/api ]] && { rm -rf "$D/api"; cp -r --preserve=timestamps "$ANTES/api" "$D/api"; }
-[[ -d $ANTES/transcricao ]] && { rm -rf "$D/transcricao/app"; cp -r --preserve=timestamps "$ANTES/transcricao" "$D/transcricao/app"; }
-[[ -f $ANTES/compose.yaml ]] && cp -r --preserve=timestamps "$ANTES/compose.yaml" "$D/"
-[[ -f $ANTES/Dockerfile ]] && cp -r --preserve=timestamps "$ANTES/Dockerfile" "$D/relay/"
-[[ -f $ANTES/livekit.yaml ]] && cp -r --preserve=timestamps "$ANTES/livekit.yaml" "$D/livekit/"
-subir "${servicos[@]}"
-saudavel && echo "rollback ok" || echo "::error::rollback também não respondeu"
-exit 1
+# ---------- troca ----------
+if era_python; then
+  # Esta primeira vez baixa e compila tudo, e disco cheio derrubaria o banco que está no ar.
+  livre=$(df --output=avail -BG / "$D" | sed 1d | tr -dc '0-9\n' | sort -n | head -1)
+  ((livre >= 10)) || desistir "só há $livre GB livres no disco; o primeiro build precisa de 10"
+fi
+compose build "${servicos[@]}" || desistir "o build falhou"
+if era_python; then
+  ARQUIVO=$ANTES/compose.yaml compose rm -sf relay relay-api || voltar "os servidores anteriores não pararam"
+  # Com os dois parados, a cópia do banco sai inteira.
+  docker run --rm -v "$D/relay:/relay" -w /relay debian:trixie-slim \
+    sh -c 'rm -rf antes-do-rust && mkdir antes-do-rust && cp -p dados/relay.sqlite* antes-do-rust/' \
+    || voltar "a cópia do banco falhou"
+fi
+# O servidor em Python gravava como root; este roda como 1000 e não conseguiria mexer no que é de outro dono.
+docker run --rm -v "$D/relay/dados:/dados" debian:trixie-slim find /dados ! -user 1000 -exec chown -h 1000:1000 {} + \
+  || voltar "não deu para acertar o dono dos dados"
+compose up -d "${servicos[@]}" || voltar "o compose falhou"
+saudavel || voltar "o relay não respondeu em $SAUDE"
+
+compose ps
+docker image prune -f >/dev/null
+echo "deploy ok: $(git -C "$SRC" rev-parse --short HEAD)"

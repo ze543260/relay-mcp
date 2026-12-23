@@ -8,24 +8,13 @@ on:
 permissions:
   contents: read
 jobs:
-  python:
+  rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: python -m py_compile relay_server.py relay_fluxos.py relay_jira.py relay_mcp.py transcricao/ata.py transcricao/motores.py transcricao/escriba.py
-      # Os testes da pilha e dos anexos sobem o api/ (Rust) no mesmo banco (tests/api_rs.py).
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: api }
-      - run: cargo build --locked
-        working-directory: api
-      - run: python -m unittest discover -s tests -p 'test_*.py' -v
-      # Contrato: só o Python e depois Python + Rust atrás do roteador (o papel do Caddy), no mesmo banco.
-      - run: python -m unittest discover -s tests/contrato -v
-      - run: python -m unittest discover -s tests/contrato -v
-        env: { RELAY_API_BIN: api/target/debug/relay-api }
+      - run: cargo test --workspace --locked
   web:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend/web } }
@@ -37,17 +26,3 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
-  api:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - id: tem
-        run: echo "api=$([ -f api/Cargo.toml ] && echo sim || echo nao)" >> "$GITHUB_OUTPUT"
-      - if: steps.tem.outputs.api == 'sim'
-        uses: dtolnay/rust-toolchain@stable
-      - if: steps.tem.outputs.api == 'sim'
-        uses: Swatinem/rust-cache@v2
-        with: { workspaces: api }
-      - if: steps.tem.outputs.api == 'sim'
-        working-directory: api
-        run: cargo check --locked

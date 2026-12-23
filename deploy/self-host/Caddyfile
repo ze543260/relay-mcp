@@ -13,25 +13,7 @@
 		}
 	}
 
-	# O que já migrou para o Rust; o resto é do Python. Manter igual a tests/api_rs.py e vite.config.ts.
-	@rust {
-		path /chamadas /chamadas/* /sessao /conta /conta/* /pilha /pilha/* /arquivos/*/info
-		path /espacos /espacos/* /canais /canais/* /agentes/*/escopos
-		path /salas /mensagens /mensagens/* /digitando /leituras
-	}
-	@rust_arquivos {
-		method GET
-		path /arquivos
-	}
-	# Só entre os serviços, nunca de fora.
-	@interno path /interno/*
-	respond @interno 404
-
-	reverse_proxy @rust relay-api:8791 {
-		flush_interval -1
-	}
-	reverse_proxy @rust_arquivos relay-api:8791
-	reverse_proxy relay:8790 {
+	reverse_proxy relay-api:8791 {
 		flush_interval -1
 	}
 }

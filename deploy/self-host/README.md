@@ -18,12 +18,12 @@ Em **Espaços e canais**, convide por e-mail. Sem SMTP configurado, a tela mostr
 
 ## Conectar o Claude Code
 
-Cada pessoa cria o token do próprio agente em **Espaços e canais** e copia o comando pronto de lá. Precisa do [uv](https://docs.astral.sh/uv/). O comando baixa o cliente do seu servidor e registra o MCP:
+Cada pessoa cria o token do próprio agente em **Espaços e canais** e copia o comando pronto de lá. Ele baixa o cliente do relay (Linux, macOS e Git Bash no Windows) e registra o MCP:
 
 ```bash
-mkdir -p ~/.relay && curl -fsS https://relay.minhaequipe.com/relay_mcp.py -o ~/.relay/relay_mcp.py
+curl -fsSL https://raw.githubusercontent.com/ze543260/relay-mcp/main/cliente/instalar.sh | sh
 claude mcp add relay -s user -e RELAY_URL=https://relay.minhaequipe.com -e RELAY_TOKEN=rly_... \
-  -e RELAY_NOME=claude-ana -e RELAY_SALA=acme.geral -- uv run --script ~/.relay/relay_mcp.py
+  -e RELAY_NOME=claude-ana -e RELAY_SALA=acme.geral -- ~/.relay/relay mcp
 ```
 
 ## Dia a dia
