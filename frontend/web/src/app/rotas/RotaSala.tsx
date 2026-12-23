@@ -24,6 +24,7 @@ import { useConversa } from "@/features/mensagens/useConversa";
 import { cn } from "@/lib/utils";
 import type { Mensagem } from "@/shared/api/tipos";
 import { useSalas } from "@/features/salas/useSalas";
+import { raizDe } from "@/features/fios/fios";
 import { textoConexao } from "@/features/salas/SeletorEspaco";
 import { gravar, ler, lerJson } from "@/shared/lib/armazenamento";
 import { textos } from "@/shared/lib/textos";
@@ -38,6 +39,7 @@ const PainelArtefato = lazy(() => import("@/features/artefatos/PainelArtefato"))
 const FaixaReuniao = lazy(() => import("@/features/equipe/FaixaReuniao").then((m) => ({ default: m.FaixaReuniao })));
 const NovaReuniao = lazy(() => import("@/features/equipe/FaixaReuniao").then((m) => ({ default: m.NovaReuniao })));
 const BuscaSala = lazy(() => import("@/features/busca/BuscaSala"));
+const PainelFio = lazy(() => import("@/features/fios/PainelFio"));
 
 const te = textos.equipe;
 const tr = textos.resumo;
@@ -60,7 +62,7 @@ function useLargo(): boolean {
 
 export function RotaSala() {
   const { sala } = rotaSala.useParams();
-  const { aba = "conversa", msg, tarefa, artefato, responder } = rotaSala.useSearch();
+  const { aba = "conversa", msg, tarefa, artefato, responder, fio } = rotaSala.useSearch();
   const { nome, admin, logado, sair } = useSessao();
   const { espacos, aoChegar: avisarCasca, setConexao } = useCasca();
   const navegar = useNavigate();
@@ -141,6 +143,13 @@ export function RotaSala() {
   const irPara = useCallback((id: number) => void navegar({ to: "/s/$sala", params: { sala }, search: { msg: id } }), [navegar, sala]);
   const abrirArtefato = useCallback((id: number) => void navegar({ to: "/s/$sala", params: { sala }, search: { ...(aba !== "conversa" ? { aba } : {}), artefato: id } }), [navegar, sala, aba]);
   const fecharArtefato = () => void navegar({ to: "/s/$sala", params: { sala }, search: aba !== "conversa" ? { aba } : {}, replace: true });
+  // O fio fica no endereço (dá para mandar o link). Abrir pela resposta abre o fio da original.
+  const abrirFio = useCallback((id: number) => {
+    const porId = new Map(conversa.mensagens.map((m) => [m.id, m]));
+    const m = porId.get(id);
+    void navegar({ to: "/s/$sala", params: { sala }, search: { fio: m ? raizDe(m, porId) : id } });
+  }, [conversa.mensagens, navegar, sala]);
+  const fecharFio = () => void navegar({ to: "/s/$sala", params: { sala }, search: {}, replace: true });
   const chegou = () => void navegar({ to: "/s/$sala", params: { sala }, search: responder ? { responder } : {}, replace: true });
   const [respondendo, setRespondendo] = useState<Mensagem | null>(null);
   useEffect(() => setRespondendo(null), [sala]);
@@ -208,7 +217,7 @@ export function RotaSala() {
     <>
       <Conversa key={sala} sala={sala} titulo={titulo} eu={nome} carregando={conversa.estado.tipo === "carregando"}
         ultimaLida={ultimaLida.id} aoLer={aoLer} admin={admin} aoResponder={setRespondendo} leituras={leituras} apelidos={apelidos} {...conversa}
-        irPara={msg ?? null} aoChegarEm={chegou} aoIrPara={irPara} />
+        irPara={msg ?? null} aoChegarEm={chegou} aoIrPara={irPara} aoAbrirFio={abrirFio} />
       <Composer key={`c-${sala}`} sala={sala} titulo={titulo} rotuloSala={doCanal?.titulo} nome={nome} respondendo={respondendo} candidatos={candidatos} aoCancelarResposta={() => setRespondendo(null)}
         aoEnviar={(texto, replyTo, anexos) => conversa.enviar(texto, nome, replyTo, anexos)}
         aoDigitar={(d) => (d ? digitar.avisar() : digitar.parar())} />
@@ -228,6 +237,13 @@ export function RotaSala() {
 
   return (
     <AbrirArtefatoContexto.Provider value={abrirArtefato}>
+      {fio !== undefined && (
+        <Suspense fallback={null}>
+          <PainelFio raiz={fio} titulo={titulo} eu={nome} admin={admin} mensagens={conversa.mensagens} apelidos={apelidos}
+            fechar={fecharFio} verNoCanal={irPara} apagar={conversa.apagar} editar={conversa.editar}
+            enviar={(texto, replyTo) => conversa.enviar(texto, nome, replyTo)} />
+        </Suspense>
+      )}
       {buscaSalaUsada && (
         <Suspense fallback={null}>
           <BuscaSala sala={sala} aberta={buscaSala} setAberta={setBuscaSala} aoIrPara={irPara} />

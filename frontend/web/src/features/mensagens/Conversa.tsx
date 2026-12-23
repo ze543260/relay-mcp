@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ApelidosContexto } from "@/shared/lib/apelidos";
 import { ArrowDownIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -9,6 +9,7 @@ import type { Mensagem as TMensagem } from "@/shared/api/tipos";
 import { avisar } from "@/shared/lib/avisar";
 import { instanteDe } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
+import { indexarFios } from "@/features/fios/fios";
 import { InfoMensagem } from "./InfoMensagem";
 import { Mensagem } from "./Mensagem";
 import type { Pendente } from "./useConversa";
@@ -42,6 +43,8 @@ interface Props {
   /** Tocar numa citação: pede pra pular até a original. */
   aoIrPara?: (id: number) => void;
   aoChegarEm?: () => void;
+  /** Abre o fio cuja raiz é esta mensagem. */
+  aoAbrirFio?: (id: number) => void;
 }
 
 type Item =
@@ -82,13 +85,14 @@ function Digitando({ nomes }: { nomes: string[] }) {
 
 /** Lista virtualizada com marcador de não lidas: só o que está visível (+ margem) fica no DOM. */
 export function Conversa(props: Props) {
-  const { sala, eu, mensagens, pendentes, carregando, temMais, carregandoAntigas, ultimaLida, carregarAntigas, aoLer, retentar, descartar, admin, aoResponder, apagar, editar, digitando, leituras, apelidos, irPara, aoChegarEm, aoIrPara } = props;
+  const { sala, eu, mensagens, pendentes, carregando, temMais, carregandoAntigas, ultimaLida, carregarAntigas, aoLer, retentar, descartar, admin, aoResponder, apagar, editar, digitando, leituras, apelidos, irPara, aoChegarEm, aoIrPara, aoAbrirFio } = props;
   const mostrar = (n: string) => apelidos.get(n) ?? n;
   // Quem leu cada mensagem fica em "Dados da mensagem" (tela à parte, estilo WhatsApp), não embaixo dela.
   const [info, setInfo] = useState<TMensagem | null>(null);
   const leitores = [...leituras.keys()];
   const vistaPorTodos = (id: number) => leitores.length > 0 && leitores.every((n) => (leituras.get(n) ?? 0) >= id);
   const porId = new Map(mensagens.map((m) => [m.id, m]));
+  const fios = useMemo(() => indexarFios(mensagens), [mensagens]);
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const meuApelido = apelidos.get(eu);
   const mencao = new RegExp(`@(${esc(eu)}${meuApelido ? `|${esc(meuApelido)}` : ""})\\b`, "i");
@@ -293,7 +297,8 @@ export function Conversa(props: Props) {
                     <Mensagem m={it.m} minha={it.m.de === eu} seguida={it.seguida} aoIrPara={aoIrPara} apelido={apelidos.get(it.m.de)} mencionaMe={mencao.test(it.m.texto)}
                       aoInfo={setInfo} vistaPorTodos={it.m.de === eu ? vistaPorTodos(it.m.id) : undefined}
                       citada={it.m.reply_to ? porId.get(it.m.reply_to) : undefined}
-                      podeApagar={admin || it.m.de === eu} aoResponder={aoResponder} aoApagar={apagar} aoEditar={it.m.de === eu ? editar : undefined} />
+                      podeApagar={admin || it.m.de === eu} aoResponder={aoResponder} aoApagar={apagar} aoEditar={it.m.de === eu ? editar : undefined}
+                      fio={fios.get(it.m.id)} aoAbrirFio={aoAbrirFio} />
                   ) : (
                     <Mensagem
                       m={{ id: -1, de: it.p.de, para: null, texto: it.p.texto, criado_em: it.p.criado_em, reply_to: it.p.reply_to, anexos: it.p.anexos }}

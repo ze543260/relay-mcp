@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "@/shared/api/cliente";
+import { semWikilinks } from "@/features/paginas/paginas";
 import type { Mensagem } from "@/shared/api/tipos";
 
 export interface ResultadoBusca {
@@ -28,6 +29,21 @@ export function useBusca(q: string) {
   return useQuery({
     queryKey: ["busca", termo],
     queryFn: ({ signal }) => api<ResultadoBusca>(`/busca?q=${encodeURIComponent(termo)}&limite=5`, { sinal: signal }),
+    enabled: termo.length >= 2,
+    placeholderData: keepPreviousData,
+    staleTime: 10_000,
+  });
+}
+
+/** Máximo por tipo que o servidor devolve (LIMITE_MAX em api/src/busca.rs). */
+export const LIMITE_COMPLETA = 20;
+
+/** Tela de Busca: o mesmo /busca, com o máximo de cada tipo. */
+export function useBuscaCompleta(q: string) {
+  const termo = useAtrasado(q.trim(), 250);
+  return useQuery({
+    queryKey: ["busca", termo, LIMITE_COMPLETA],
+    queryFn: ({ signal }) => api<ResultadoBusca>(`/busca?q=${encodeURIComponent(termo)}&limite=${LIMITE_COMPLETA}`, { sinal: signal }),
     enabled: termo.length >= 2,
     placeholderData: keepPreviousData,
     staleTime: 10_000,
@@ -73,4 +89,4 @@ export function marcar(texto: string, q: string): { t: string; achou: boolean }[
 
 /** Texto de mensagem sem a sintaxe do Markdown, pra listas de resultado. */
 export const textoPlano = (s: string) =>
-  s.replace(/```[\s\S]*?```/g, " … ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>~|]+/g, "").replace(/\s+/g, " ").trim();
+  semWikilinks(s).replace(/```[\s\S]*?```/g, " … ").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>~|]+/g, "").replace(/\s+/g, " ").trim();

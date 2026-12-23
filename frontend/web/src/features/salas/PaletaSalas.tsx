@@ -1,4 +1,4 @@
-import { BrainIcon, FileCodeIcon, HashIcon, KanbanIcon, LoaderIcon, MessageSquareIcon, PlusIcon, TicketIcon, UserIcon } from "lucide-react";
+import { BrainIcon, FileCodeIcon, HashIcon, KanbanIcon, LoaderIcon, MessageSquareIcon, PlusIcon, SearchIcon, TicketIcon, UserIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandShortcut } from "@/components/ui/command";
 import { marcar, textoPlano, useBusca } from "@/features/busca/api";
@@ -13,7 +13,8 @@ export type Destino =
   | { tipo: "tarefa"; sala: string; id: number }
   | { tipo: "artefato"; sala: string; id: number }
   | { tipo: "fato"; sala: string }
-  | { tipo: "pessoa"; nome: string };
+  | { tipo: "pessoa"; nome: string }
+  | { tipo: "busca"; q: string };
 
 interface Props {
   aberta: boolean;
@@ -154,6 +155,14 @@ export function PaletaSalas({ aberta, setAberta, salaAtual, aoIr }: Props) {
                   {p.apelido && <CommandShortcut>{p.nome}</CommandShortcut>}
                 </CommandItem>
               ))}
+            </CommandGroup>
+          )}
+          {q.length >= 2 && (
+            <CommandGroup heading={t.grupoTudo}>
+              <CommandItem value={`busca:${q}`} onSelect={() => ir({ tipo: "busca", q })}>
+                <SearchIcon />
+                <span className="truncate">{t.verTudo(q)}</span>
+              </CommandItem>
             </CommandGroup>
           )}
           {ticket && <ItemTicket chave={ticket} aoAbrir={(sala) => ir({ tipo: "sala", sala })} />}
