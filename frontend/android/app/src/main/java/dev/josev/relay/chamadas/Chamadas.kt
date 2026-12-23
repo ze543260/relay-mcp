@@ -20,10 +20,12 @@ import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.BackupVideoCodec
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.participant.RemoteParticipant
 import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
+import io.livekit.android.room.track.CustomVideoPreset
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalScreencastVideoTrack
 import io.livekit.android.room.track.LocalVideoTrack
@@ -31,6 +33,7 @@ import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoCaptureParameter
+import io.livekit.android.room.track.VideoCodec
 import io.livekit.android.room.track.VideoEncoding
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.CancellationException
@@ -316,6 +319,13 @@ object Chamadas {
 
     // --- tela -----------------------------------------------------------------
 
+    private val h264PorHardware by lazy {
+        runCatching {
+            livekit.org.webrtc.HardwareVideoEncoderFactory(null, false, false).supportedCodecs
+                .any { it.name.equals(VideoCodec.H264.codecName, ignoreCase = true) }
+        }.getOrDefault(false)
+    }
+
     /** `permissao` é o resultado da janela "Começar a gravar ou transmitir" do Android. */
     fun compartilharTela(permissao: Intent, q: QualidadeTela, comSom: Boolean) {
         if (tela != null || iniciandoTela) return
@@ -335,6 +345,13 @@ object Chamadas {
                 val ok = r.localParticipant.publishVideoTrack(nova, VideoTrackPublishOptions(
                     source = Track.Source.SCREEN_SHARE,
                     videoEncoding = VideoEncoding(q.bitrate, q.fps),
+                    // Quem vê a tela pequena recebe esta camada. A padrão do SDK vai a 3 quadros por segundo e parece travada.
+                    simulcastLayers = listOf(CustomVideoPreset(
+                        VideoCaptureParameter(maior / 2, menor / 2, q.fps), VideoEncoding(q.bitrate / 3, q.fps),
+                    )),
+                    // VP8 é codificado por software, pesado demais em 1080p; fica de reserva para quem não abre H.264.
+                    videoCodec = (if (h264PorHardware) VideoCodec.H264 else VideoCodec.VP8).codecName,
+                    backupCodec = if (h264PorHardware) BackupVideoCodec(VideoCodec.VP8.codecName) else null,
                     degradationPreference = if (q.nitidez) livekit.org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
                     else livekit.org.webrtc.RtpParameters.DegradationPreference.BALANCED,
                 ))

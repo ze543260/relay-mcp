@@ -4,7 +4,8 @@ import android.content.Context
 import androidx.core.content.edit
 import kotlin.math.roundToInt
 
-/** Qualidade do compartilhamento de tela, com os mesmos nomes e tetos do web (mais uma opção leve para dados móveis). */
+/** Qualidade do compartilhamento de tela, com os nomes do web (mais uma opção leve para dados móveis).
+ * O SDK já começa enviando 90% do teto (somadas as duas camadas): teto alto demais perde pacotes e trava os primeiros segundos. */
 enum class QualidadeTela(
     val rotulo: String, val detalhe: String, val maior: Int, val menor: Int, val fps: Int, val bitrate: Int,
     /** Sem banda ou CPU para tudo: true mantém a nitidez (texto), false equilibra com a fluidez. */
@@ -12,17 +13,18 @@ enum class QualidadeTela(
 ) {
     LEVE("Leve", "720p · 15 fps, para dados móveis", 1280, 720, 15, 1_000_000, true),
     TEXTO("Texto e código", "até 1080p · 15 fps", 1920, 1080, 15, 2_500_000, true),
-    FLUIDO("Fluido", "até 1080p · 60 fps", 1920, 1080, 60, 8_000_000, false),
+    FLUIDO("Fluido", "até 1080p · 60 fps", 1920, 1080, 60, 4_500_000, false),
 }
 
-/** Tamanho da captura (maior lado, menor lado): cabe no teto da qualidade, mantém a proporção, nunca amplia e é par. */
+/** Tamanho da captura (maior lado, menor lado): cabe no teto da qualidade, mantém a proporção e nunca amplia.
+ * Múltiplo de 4: a camada menor tem a metade, e o codificador do aparelho recusa medida ímpar. */
 fun tamanhoCaptura(largura: Int, altura: Int, q: QualidadeTela): Pair<Int, Int> {
     val maior = maxOf(largura, altura)
     val menor = minOf(largura, altura)
     // Celular é mais comprido que 16:9: quem manda é o lado menor; o maior só limita telas muito largas.
     val escala = minOf(1f, q.menor.toFloat() / menor, q.maior * 1.4f / maior)
-    fun par(v: Int) = ((v * escala).roundToInt() / 2 * 2).coerceAtLeast(2)
-    return par(maior) to par(menor)
+    fun ajustar(v: Int) = ((v * escala).roundToInt() / 4 * 4).coerceAtLeast(4)
+    return ajustar(maior) to ajustar(menor)
 }
 
 /** Volume de uma pessoa só para mim, lembrado entre chamadas. */
