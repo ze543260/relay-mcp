@@ -7,6 +7,8 @@ mod agente;
 mod codigo;
 #[cfg(test)]
 mod dubles;
+mod escrita;
+mod ferramenta;
 mod loja;
 mod maquina;
 mod pares;
@@ -117,6 +119,9 @@ pub enum Comando {
     Confirmar { pedido: i64 },
     /// Nega um pedido que está esperando você
     Negar { pedido: i64 },
+    /// Ferramenta `sandbox_run`: quem abre é o Claude Code, num passo `code_agent`
+    #[command(hide = true)]
+    SandboxRun { container: String, pasta: PathBuf },
 }
 
 /// Por que algo não rodou, em uma frase: vai para a tela do dono ou para a sala.
@@ -165,6 +170,9 @@ pub async fn rodar(comando: Comando) -> ExitCode {
 }
 
 async fn fazer(comando: Comando) -> Result<(), Recusa> {
+    if let Comando::SandboxRun { container, pasta } = comando {
+        return ferramenta::servir(container, pasta).await;
+    }
     let loja = Loja::do_ambiente()?;
     let relay = Relay::do_ambiente("executor");
     let sala = env("RELAY_SALA", "geral");
@@ -223,13 +231,14 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
             let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente()?, pares: PeloRelay(relay), dono };
             let r = executar(&loja, ordem, meios).await?;
             let resumo = json!({
-                "result": r.result, "reason": r.reason, "steps": r.steps, "outputs": r.outputs, "audit_file": r.audit_file,
+                "result": r.result, "reason": r.reason, "steps": r.steps, "outputs": r.outputs, "audit_file": r.audit_file, "diff_file": r.diff_file,
             });
             println!("{resumo:#}");
         }
         Comando::Servir => pedidos::servir(&loja, &relay).await,
         Comando::Confirmar { pedido } => responder(&loja, pedido, "yes")?,
         Comando::Negar { pedido } => responder(&loja, pedido, "no")?,
+        Comando::SandboxRun { .. } => unreachable!("atendido antes de abrir a loja"),
     }
     Ok(())
 }

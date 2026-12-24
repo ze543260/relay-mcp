@@ -320,16 +320,16 @@ Ainda falta:
 - Anexos (`report.md`, prints) ainda não sobem para a sala; o relatório volta no `resultado` do pedido, com até 8 KB.
 - Assinatura do publicador (fase 6).
 
-## 14. Agentes que leem código (`code_agent`)
+## 14. Agentes que leem e editam código (`code_agent`)
 
-Fase 1 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa e revisar um PR, com um modelo por etapa. **Só leitura**: `access: write`, `sandbox_run` e `push_branch` são das fases 2 e 3 e ainda não existem.
+Fases 1 e 2 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa, implementar, testar e revisar, com um modelo por etapa. O resultado é um **diff na máquina do dono**: nada sobe. O `push_branch` é da fase 3 e ainda não existe.
 
 ### 14.1 Os nós
 
 | Nó | Faz |
 |---|---|
 | `worktree: "{repo}"` | Baixa um repositório da lista local. Com `ref` (ex.: `pull/{pr}/head`), a base é o ponto em que ela saiu da branch padrão; sem `ref`, é a própria branch padrão, e o diff fica vazio |
-| `code_agent` | Abre o Claude Code do dono sobre essa árvore, com um perfil local. Precisa de um `worktree` antes |
+| `code_agent` | Abre o Claude Code do dono sobre essa árvore, com um perfil local. `access: read` só lê; `write` também edita e roda comandos no container. Precisa de um `worktree` antes |
 
 ```json
 {"id": "revisao",
@@ -338,9 +338,17 @@ Fase 1 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala 
  "timeout": "30m", "next": "fim"}
 ```
 
-`context` é uma lista fechada: `task` (título e descrição da tarefa ligada ao pedido), `diff` (da base até o commit) ou o id de um `code_agent` (o relatório) ou de um `run` (código de saída e fim do log). Passo que ainda não rodou entra vazio. O diff é o do commit baixado: o que um `run` mudar na pasta não aparece nele nem para a IA.
+`context` é uma lista fechada: `task` (título e descrição da tarefa ligada ao pedido), `diff` (da base até o código atual, com o que os passos já editaram) ou o id de um `code_agent` (o relatório) ou de um `run` (código de saída e fim do log). Passo que ainda não rodou entra vazio. O que um `run` mudar na pasta não aparece no diff nem para a IA.
 
-### 14.2 Perfis, na máquina do dono
+### 14.2 `access: write`
+
+- A IA edita os arquivos e ganha uma ferramenta, `sandbox_run`, que roda um comando **no container do fluxo**, já com as edições. Os `run` seguintes também as veem.
+- **Nada volta do container.** O que um comando gerar lá (build, `node_modules`, código formatado, lockfile) fica lá. Para valer, a IA precisa editar o arquivo.
+- No fim, mesmo se o fluxo falhar, o que ela mudou fica em `audit/<data>-<id>.diff`, inteiro, inclusive arquivos que o `.gitignore` esconderia. O executor mostra o caminho e a auditoria guarda o commit de origem e os comandos que a IA rodou. Para aproveitar, a partir desse commit: `git apply <arquivo>`.
+- Um segundo `worktree` depois de um passo que edita falha, porque jogaria o trabalho fora.
+- A imagem do container precisa ter `cp` e `rm`.
+
+### 14.3 Perfis, na máquina do dono
 
 ```bash
 relay executor pasta vault-arquitetura ~/vaults/arquitetura
@@ -353,19 +361,22 @@ O hash do perfil (modelo, instruções e caminho das pastas) entra na aprovaçã
 
 O `code_agent` usa a conta em que o Claude Code entrou ou, se definidas, `CLAUDE_CODE_OAUTH_TOKEN` ou `ANTHROPIC_API_KEY`.
 
-### 14.3 Segurança
+### 14.4 Segurança
 
 Este passo é a exceção à regra de que nada roda no host além do `git fetch`. O que a limita:
 
-- **Ferramentas**: só `Read`, `Grep` e `Glob`. O Claude Code abre com `--restricted` (confinado à árvore e às pastas do perfil) e `--safe-mode` (sem CLAUDE.md, hooks, plugins e skills), sem MCP. Versão antiga, sem essas opções, falha o passo.
-- **Duas cópias do código**: a IA lê uma que não é montada no container e em que todo link do repositório é um arquivo de texto. O `.git` fica fora das duas.
+- **Ferramentas**: `Read`, `Grep` e `Glob`; com `write`, também `Edit`, `Write` e `sandbox_run`. Nunca um terminal no host. O Claude Code abre com `--restricted` (confinado à árvore e às pastas do perfil, sem as configurações do usuário e do projeto) e sem os CLAUDE.md do repositório. Na leitura vai também o `--safe-mode`; na escrita não dá, porque ele desliga o MCP da `sandbox_run`. Versão antiga, sem essas opções, falha o passo.
+- **Editar, só a árvore**: as pastas do perfil são só leitura, por regra de permissão.
+- **Duas cópias do código**: a IA usa uma que não é montada no container e em que todo link do repositório é um arquivo de texto. O `.git` fica fora das duas. As edições chegam ao container numa pasta nova, e quem as copia é um processo de lá: um link plantado não faz o host escrever fora.
 - **Pastas do perfil**: a pasta do usuário e a loja do executor são recusadas, e um link que saia da pasta recusa o fluxo.
 - **Tarefa congelada**: lida uma vez, mostrada ao dono na confirmação e gravada na auditoria.
 - **Só o dono pede**, sempre no modo `confirm`.
 - **Gasto**: `RELAY_EXEC_GASTO_MAX` dólares por execução (padrão 10). O custo de cada passo fica na auditoria; chamada sem resposta conta como o máximo que podia gastar.
 
-O confinamento das ferramentas é do Claude Code, não nosso. Antes de aprovar o primeiro fluxo com `code_agent`, e a cada atualização dele, rode o teste que confere isso com o programa de verdade (gasta alguns centavos):
+O confinamento das ferramentas é do Claude Code, não nosso. Antes de aprovar o primeiro fluxo com `code_agent`, e a cada atualização dele, rode os testes que conferem isso com o programa de verdade (gastam alguns centavos):
 
 ```bash
 cargo test -p relay confinamento -- --ignored
 ```
+
+O caminho das edições até o container tem um teste com Docker de verdade: `cargo test -p relay no_docker -- --ignored`.

@@ -205,13 +205,14 @@ fn com_agente(campo: &str, valor: Value) -> Value {
 }
 
 #[test]
-fn agente_de_codigo_so_le_e_usa_o_perfil_do_dono() {
+fn agente_de_codigo_usa_o_perfil_do_dono() {
     let f = aceita(de_codigo());
     assert_eq!((f.perfis().into_iter().collect::<Vec<_>>(), f.le_a_tarefa(), f.pior_caso), (vec!["planner", "reviewer"], true, 6));
     assert!(!aceita(fluxo()).le_a_tarefa() && aceita(fluxo()).perfis().is_empty());
-    for acesso in [json!("write"), json!("admin"), Value::Null] {
+    for acesso in [json!("admin"), json!(true), Value::Null] {
         recusa(com_agente("access", acesso), "acesso_invalido");
     }
+    assert!(!f.escreve() && aceita(com_agente("access", json!("write"))).escreve());
     recusa(com_agente("model", json!("opus")), "chave_desconhecida"); // o modelo é do dono, não do fluxo
     recusa(com_agente("profile", json!("../x")), "perfil_invalido");
     recusa(com_agente("prompt", json!("Revise {segredo}.")), "molde_inexistente");

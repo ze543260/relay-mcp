@@ -82,6 +82,9 @@ fn resumo(p: &Pedido, c: &Conferido, tarefa: Option<&Tarefa>) -> String {
     for (nome, perfil) in &c.perfis {
         texto += &format!("\n   perfil {nome}: {}", perfil.modelo);
     }
+    if c.fluxo.escreve() {
+        texto += "\n   edita código: o resultado é um diff nesta máquina, nada é enviado";
+    }
     if let Some(t) = tarefa {
         texto += &format!("\n   tarefa #{}: {}", t.id, t.to_string().replace('\n', "\n   │ "));
     }
@@ -197,6 +200,9 @@ async fn proximo(loja: &Loja, relay: &Relay, vistos: &mut HashSet<i64>) -> Resul
     let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente()?, pares: PeloRelay(relay.clone()), dono };
     if let Some(r) = atender(loja, relay, &pedido, meios).await? {
         println!("pedido {}: {} ({})", pedido.id, r.result, r.audit_file.display());
+        if let Some(diff) = &r.diff_file {
+            println!("   diff para você revisar: {}", diff.display());
+        }
     }
     Ok(true)
 }

@@ -223,6 +223,12 @@ impl Loja {
         Ok(fs::write(self.raiz.join("repos.json"), serde_json::to_string_pretty(&repos)?)?)
     }
 
+    /// O diff de uma execução, ao lado da auditoria dela.
+    pub fn arquivo_do_diff(&self, run_id: &str) -> PathBuf {
+        let quando = Timestamp::now().strftime("%Y%m%d-%H%M%S");
+        self.raiz.join("audit").join(format!("{quando}-{run_id}.diff"))
+    }
+
     pub fn auditar(&self, run_id: &str, registro: &impl Serialize) -> io::Result<PathBuf> {
         let quando = Timestamp::now().strftime("%Y%m%d-%H%M%S");
         let caminho = self.raiz.join("audit").join(format!("{quando}-{run_id}.json"));

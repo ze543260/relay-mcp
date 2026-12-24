@@ -12,7 +12,8 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::agente::Agente;
-use super::codigo::{Leitura, Resposta};
+use super::codigo::{Escrita, Leitura, Resposta};
+use super::escrita::comandos;
 use super::loja::Loja;
 use super::pares::Pares;
 use super::perfis::Perfis;
@@ -80,6 +81,9 @@ pub struct Registro {
     pub outputs: Map<String, Value>,
     pub trail: Vec<Evento>,
     pub report: String,
+    /// O que a IA mudou sobre o commit do `worktree`: fica só nesta máquina.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_file: Option<PathBuf>,
     #[serde(skip)]
     pub audit_file: PathBuf,
 }
@@ -139,6 +143,8 @@ struct Maquina<'a, S, A, P, D> {
     perfis: Perfis,
     tarefa: Option<Tarefa>,
     arvore: Option<Arvore>,
+    /// Já rodou um passo com `access: write`.
+    escreveu: bool,
     /// Dólares dos passos `code_agent`.
     gasto: f64,
     trilha: Vec<Evento>,
@@ -175,6 +181,7 @@ where
         perfis,
         tarefa,
         arvore: None,
+        escreveu: false,
         gasto: 0.0,
         trilha: Vec::new(),
     };
@@ -184,10 +191,17 @@ where
         Err(Parada::Falha(motivo)) => ("falhou", Some(motivo)),
         Err(Parada::Erro(e)) => ("falhou", Some(format!("erro do executor: {e}"))),
     };
+    let run_id = comeco(&Uuid::new_v4().simple().to_string(), 12).to_owned();
+    // Vale também para o que falhou: o trabalho feito até ali é do dono.
+    let entregue = maquina.entregar(&loja.arquivo_do_diff(&run_id)).await;
     maquina.meios.sandbox.parar().await;
+    let (result, reason, diff_file) = match entregue {
+        Ok(diff) => (result, reason, diff),
+        Err(e) => ("falhou", Some(format!("{}não deu para gravar o diff: {e}", reason.map(|r| r + "; ").unwrap_or_default())), None),
+    };
     let Maquina { passos, saidas, relatorios, trilha, tarefa, .. } = maquina;
     let mut registro = Registro {
-        run_id: comeco(&Uuid::new_v4().simple().to_string(), 12).to_owned(),
+        run_id,
         requested_by: quem_pediu.to_owned(),
         workflow: fluxo.nome.clone(),
         version: fluxo.versao,
@@ -202,6 +216,7 @@ where
         outputs: saidas,
         trail: trilha,
         report: comeco(&relatorios.join("\n\n"), RELATORIO_MAX).to_owned(),
+        diff_file,
         audit_file: PathBuf::new(),
     };
     registro.audit_file = loja.auditar(&registro.run_id, &registro)?;
@@ -231,6 +246,11 @@ where
         let ambiente = &self.fluxo.ambiente;
         self.meios.sandbox.iniciar(&ambiente.image, &ambiente.network, &self.pasta.join("work")).await?;
         self.regiao(&self.fluxo.inicio).await
+    }
+
+    async fn entregar(&self, destino: &Path) -> std::io::Result<Option<PathBuf>> {
+        let Some(arvore) = self.arvore.as_ref().filter(|_| self.escreveu) else { return Ok(None) };
+        Ok(self.meios.sandbox.entregar(self.pasta, arvore, destino).await?.then(|| destino.to_owned()))
     }
 
     /// De `inicio` até um nó sem `next`: o fluxo inteiro ou o corpo de um laço.
@@ -333,6 +353,9 @@ where
                 self.registrar(nid, json!({ "type": "clone", "repo": nome, "ref": git_ref }));
                 Ok(Feito::Passo { ok: true })
             }
+            Tipo::Worktree { .. } if self.escreveu => {
+                Err(Parada::Falha(format!("`{nid}`: outro `worktree` depois de um passo que edita jogaria o trabalho fora")))
+            }
             Tipo::Worktree { repo, git_ref } => {
                 let nome = preencher(repo, &self.moldes);
                 let Some(url) = self.repos.get(&nome) else {
@@ -396,14 +419,28 @@ where
                     arvore: &arvore.leitura,
                     prazo: no.timeout.unwrap_or(resta).min(resta),
                     gasto: self.gasto,
+                    escrita: match self.meios.sandbox.container() {
+                        Some(container) if passo.escreve => Some(Escrita { container, pasta: self.pasta }),
+                        None if passo.escreve => return Err(Parada::Erro("o container não está de pé".into())),
+                        _ => None,
+                    },
                 };
                 let Resposta { custo, resultado } = self.meios.agente.ler_codigo(&leitura).await;
                 let modelo = perfil.modelo.clone();
                 self.gasto += custo;
+                let rodados = comandos(self.pasta);
+                if passo.escreve && let Some(arvore) = &mut self.arvore {
+                    // Mesmo se o passo falhou: a próxima tentativa parte do que ficou.
+                    self.escreveu = true;
+                    self.meios.sandbox.atualizar(self.pasta, arvore).await?;
+                }
                 let conferida = resultado.and_then(|(recebidas, relatorio)| {
                     Ok((validar_saidas_recebidas(&declaradas, &recebidas, &format!("nó {nid}"))?, relatorio))
                 });
                 let mut dados = json!({ "type": "code_agent", "profile": passo.profile, "model": modelo, "cost_usd": custo });
+                if passo.escreve {
+                    dados["commands"] = rodados.into();
+                }
                 let (valores, relatorio) = match conferida {
                     Ok(c) => c,
                     Err(e) => {
@@ -721,6 +758,49 @@ mod testes {
         assert!(r.report.contains(&format!("## plano\n\n{plano}")), "{}", r.report);
         let revisao = format!("Revise o PR 7. | Revise. | gasto 0.5 | diff=+linha | plano={plano} | testes=código de saída: 0\nsaída de true");
         assert!(r.report.contains(&revisao), "{}", r.report);
+    }
+
+    /// Implementa, testa e revisa até passar.
+    fn que_escreve() -> Value {
+        let mut doc = de_codigo();
+        let veredito = json!({ "verdict": { "type": "choice", "from": ["ok", "fix"] } });
+        doc["nodes"] = json!([
+            { "id": "pasta", "worktree": "{repo}", "next": "voltas" },
+            { "id": "voltas", "repeat_until": { "until": "revisao.verdict == \"ok\"", "max": 2 }, "body": "implementa", "after": "fim" },
+            { "id": "implementa", "next": "revisao",
+              "code_agent": { "profile": "planner", "access": "write", "prompt": "Implemente.", "context": ["revisao"] } },
+            { "id": "revisao", "outputs": veredito,
+              "code_agent": { "profile": "reviewer", "access": "read", "prompt": "Revise.", "context": ["diff"] } },
+            { "id": "fim", "end": true },
+        ]);
+        doc
+    }
+
+    #[tokio::test]
+    async fn quem_escreve_deixa_o_diff_para_o_dono_mesmo_se_falhar() {
+        let sandbox = SandboxFalso::default();
+        let params = json!({ "repo": "joao/landing", "pr": 7 });
+        for (veredito, resultado, voltas) in [("ok", "ok", 1), ("fix", "falhou", 2)] {
+            sandbox.feito.borrow_mut().clear();
+            let agente = AgenteFalso(json!({ "verdict": veredito }));
+            let r = rodar(&que_escreve(), params.clone(), Meios { agente, ..meios(&sandbox) }).await;
+            assert_eq!(r.result, resultado, "{}", motivo(&r));
+            // O container recebe as edições depois de cada escrita, e o diff sai antes de ele cair.
+            let atualizou = sandbox.feito.borrow().iter().filter(|f| *f == "atualiza").count();
+            assert_eq!((atualizou, &sandbox.feito.borrow()[voltas + 1..]), (voltas, &["entrega".to_owned(), "para".to_owned()][..]));
+            assert!(r.report.contains("Revise. | Revise. | gasto 0.5 | diff=+editado"), "{}", r.report);
+            assert!(r.report.contains("Implemente. (em c0)") && !r.report.contains("Revise. (em c0)"), "{}", r.report);
+            let nome = r.diff_file.as_ref().unwrap().file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(nome.ends_with(&format!("{}.diff", r.run_id)), "{nome}");
+            assert_eq!(da_trilha(&r, "code_agent")[0]["commands"], json!([]));
+        }
+        let r = rodar(&de_codigo(), params.clone(), meios(&sandbox)).await;
+        assert!(r.diff_file.is_none(), "quem só lê não deixa diff");
+        let mut doc = que_escreve();
+        doc["nodes"][1]["after"] = json!("outra");
+        doc["nodes"].as_array_mut().unwrap().push(json!({ "id": "outra", "worktree": "{repo}", "next": "fim" }));
+        let r = rodar(&doc, params, Meios { agente: AgenteFalso(json!({ "verdict": "ok" })), ..meios(&sandbox) }).await;
+        assert!(motivo(&r).contains("jogaria o trabalho fora") && r.diff_file.is_some(), "{}", motivo(&r));
     }
 
     #[tokio::test]

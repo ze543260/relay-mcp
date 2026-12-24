@@ -131,7 +131,7 @@ pub struct Retry {
 #[derive(Debug, Clone)]
 pub enum Tipo {
     Clone { repo: String, git_ref: Option<String> },
-    /// Como o `clone`, mais a base (de onde a `ref` saiu da branch padrão) e uma cópia só de leitura para o `code_agent`.
+    /// Como o `clone`, mais a base (de onde a `ref` saiu da branch padrão) e uma cópia para o `code_agent`.
     Worktree { repo: String, git_ref: Option<String> },
     Run(Vec<String>),
     Serve { command: Vec<String>, port: i64 },
@@ -160,10 +160,12 @@ pub struct PassoRemoto {
     pub timeout: Duration,
 }
 
-/// Agente que lê o código com um perfil do dono da máquina (modelo e instruções não vêm do fluxo).
+/// Agente que lê (e, com `escreve`, edita) o código com um perfil do dono da máquina (modelo e instruções não vêm do fluxo).
 #[derive(Debug, Clone)]
 pub struct PassoDeCodigo {
     pub profile: String,
+    /// `access: write`: edita os arquivos e roda comandos no container.
+    pub escreve: bool,
     pub prompt: String,
     pub context: Vec<Fonte>,
 }
@@ -173,7 +175,7 @@ pub struct PassoDeCodigo {
 pub enum Fonte {
     /// Título e descrição da tarefa ligada ao pedido.
     Tarefa,
-    /// Da base até o commit do `worktree`.
+    /// Da base do `worktree` até o código atual, com o que os passos já editaram.
     Diff,
     /// Relatório de um `code_agent`, ou código de saída e fim do log de um `run`.
     No(String),
@@ -197,6 +199,11 @@ impl Fluxo {
     /// Perfis que a máquina de quem executa precisa ter.
     pub fn perfis(&self) -> BTreeSet<&str> {
         self.passos_de_codigo().map(|p| p.profile.as_str()).collect()
+    }
+
+    /// Se algum passo edita o código.
+    pub fn escreve(&self) -> bool {
+        self.passos_de_codigo().any(|p| p.escreve)
     }
 
     /// Se algum passo lê a tarefa ligada ao pedido.
@@ -511,11 +518,11 @@ fn passo_de_codigo(v: &Value, onde: &str) -> Resultado<PassoDeCodigo> {
     let profile = c.get("profile").and_then(Value::as_str).filter(|p| NOME.is_match(p)).ok_or_else(|| {
         erro("perfil_invalido", format!("{onde}.profile: nome de um perfil da máquina de quem executa (minúsculas, números e hífen)."))
     })?;
-    match c.get("access").and_then(Value::as_str) {
-        Some("read") => {}
-        Some("write") => return Err(erro("acesso_invalido", format!("{onde}.access: `write` ainda não existe; por enquanto só `read`."))),
-        _ => return Err(erro("acesso_invalido", format!("{onde}.access: use `read`."))),
-    }
+    let escreve = match c.get("access").and_then(Value::as_str) {
+        Some("read") => false,
+        Some("write") => true,
+        _ => return Err(erro("acesso_invalido", format!("{onde}.access: `read` ou `write`."))),
+    };
     let mut context = Vec::new();
     let invalido = || erro("contexto_invalido", format!("{onde}.context: lista de até {CONTEXTO_MAX}, sem repetir, com `task`, `diff` ou ids de nós."));
     if let Some(lista) = c.get("context") {
@@ -531,7 +538,7 @@ fn passo_de_codigo(v: &Value, onde: &str) -> Resultado<PassoDeCodigo> {
             context.push(fonte);
         }
     }
-    Ok(PassoDeCodigo { profile: profile.to_owned(), prompt: molde(c.get("prompt"), &format!("{onde}.prompt"))?, context })
+    Ok(PassoDeCodigo { profile: profile.to_owned(), escreve, prompt: molde(c.get("prompt"), &format!("{onde}.prompt"))?, context })
 }
 
 fn tipo_do_no(nome: &str, no: &Objeto, params: &BTreeMap<String, Param>, onde: &str) -> Resultado<Tipo> {

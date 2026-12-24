@@ -66,6 +66,21 @@ impl Sandbox for SandboxFalso {
     async fn preparar(&self, _url: &str, _git_ref: Option<&str>, pasta: &Path) -> io::Result<Arvore> {
         Ok(Arvore { base: "b0".into(), commit: "c1".into(), diff: "+linha".into(), leitura: pasta.join("leitura") })
     }
+
+    async fn atualizar(&self, _pasta: &Path, arvore: &mut Arvore) -> io::Result<()> {
+        self.anotar("atualiza");
+        arvore.diff = "+editado".into();
+        Ok(())
+    }
+
+    async fn entregar(&self, _pasta: &Path, _arvore: &Arvore, _destino: &Path) -> io::Result<bool> {
+        self.anotar("entrega");
+        Ok(true)
+    }
+
+    fn container(&self) -> Option<&str> {
+        Some("c0")
+    }
 }
 
 /// Responde sempre as mesmas saídas, com o relatório "tudo certo".
@@ -81,7 +96,8 @@ impl Agente for AgenteFalso {
     async fn ler_codigo(&self, l: &Leitura<'_>) -> Resposta {
         let partes: String = l.contexto.iter().map(|(nome, texto)| format!(" | {nome}={texto}")).collect();
         let saidas = if l.saidas.is_empty() { Map::new() } else { self.0.as_object().unwrap().clone() };
-        let relatorio = format!("{} | {} | gasto {}{partes}", l.prompt, l.perfil.instrucoes, l.gasto);
+        let onde = l.escrita.as_ref().map(|e| format!(" (em {})", e.container)).unwrap_or_default();
+        let relatorio = format!("{}{onde} | {} | gasto {}{partes}", l.prompt, l.perfil.instrucoes, l.gasto);
         Resposta { custo: 0.5, resultado: Ok((saidas, relatorio)) }
     }
 }
