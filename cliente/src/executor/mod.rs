@@ -4,6 +4,7 @@
 //! pelo hash. O código do fluxo roda num container sem segredo; a chave do modelo fica aqui fora.
 
 mod agente;
+mod aovivo;
 mod codigo;
 #[cfg(test)]
 mod dubles;
@@ -29,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::relay::{env, segmento, tipar, Relay};
 use agente::Claude;
+use aovivo::AoVivo;
 use loja::{bonito, sha256, Loja, Modo};
 use maquina::{executar, Meios, Ordem};
 use pares::PeloRelay;
@@ -104,7 +106,12 @@ pub enum Comando {
         /// Pastas já cadastradas que ele também lê, separadas por vírgula
         #[arg(long, default_value = "")]
         ler: String,
+        /// Agente do relay, já cadastrado com `assinante`, que publica na sala o relatório de cada passo
+        #[arg(long)]
+        assina: Option<String>,
     },
+    /// Guarda nesta máquina o token de um agente do relay com que um perfil assina. O token vem pela entrada padrão
+    Assinante { nome: String },
     /// Cadastra uma pasta que um perfil pode ler além do repositório
     Pasta { nome: String, caminho: PathBuf },
     /// Roda agora um fluxo aprovado
@@ -223,9 +230,15 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
                 println!("com os segredos do CI, antes de alguém revisar: limite o CI ou proteja os segredos.");
             }
         }
-        Comando::Perfil { nome, modelo, instrucoes, ler } => {
+        Comando::Perfil { nome, modelo, instrucoes, ler, assina } => {
             let texto = fs::read_to_string(&instrucoes).map_err(|e| recusa(format!("{}: {e}", instrucoes.display())))?;
-            loja.salvar_perfil(&nome, &modelo, &texto, nomes(&ler))?;
+            loja.salvar_perfil(&nome, &modelo, &texto, nomes(&ler), assina.as_deref())?;
+        }
+        Comando::Assinante { nome } => {
+            let token = digitar(&format!("Token de {nome} no relay: ")).await?;
+            conferir_assinante(&relay, &nome, &token).await?;
+            loja.adicionar_assinante(&nome, &token)?;
+            println!("{nome} pode assinar; use `relay executor perfil … --assina {nome}`");
         }
         Comando::Pasta { nome, caminho } => println!("{nome}: {}", loja.adicionar_pasta(&nome, &caminho)?.display()),
         Comando::Rodar { nome, tarefa, params } => {
@@ -236,7 +249,9 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
             let perfis = loja.perfis_aprovados(&fluxo, &aprovado)?;
             let tarefa = pedidos::ler_tarefa(&relay, &fluxo, tarefa).await?;
             let eu = relay.nome.clone();
-            let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &eu, eu: &eu, sala: &sala, cadeia: Vec::new(), perfis, tarefa };
+            let assinam = pedidos::assinantes(&loja, &relay, &perfis)?;
+            let ao_vivo = Some(AoVivo::novo(&relay, None, &format!("{}@{}", fluxo.nome, fluxo.versao), &sala, assinam));
+            let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &eu, eu: &eu, sala: &sala, cadeia: Vec::new(), perfis, tarefa, ao_vivo };
             let dono = async |no: &str| digitar(&format!("aprovar {no}? [s/N] ")).await.is_ok_and(|r| r == "s");
             let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente()?, pares: PeloRelay(relay), dono };
             let r = executar(&loja, ordem, meios).await?;
@@ -269,6 +284,19 @@ async fn baixar(loja: &Loja, relay: &Relay, sala: &str, nome: &str, versao: Opti
     loja.abrir(&loja.guardar(&r.conteudo, r.layout.as_ref())?)
 }
 
+/// O token é mesmo desse agente, e ele é uma IA: ninguém assina texto de IA no nome de uma pessoa.
+async fn conferir_assinante(relay: &Relay, nome: &str, token: &str) -> Result<(), Recusa> {
+    let dele = Relay::novo("executor", relay.url(), token, nome);
+    let eu = dele.get("/eu", &[]).await?;
+    if eu["nome"].as_str() != Some(nome) || eu["admin"].as_bool() != Some(false) {
+        return Err(recusa(format!("esse token não é de {nome}, ou é de um admin")));
+    }
+    if dele.get(&format!("/agentes/{}", segmento(nome)), &[]).await?["tipo"].as_str() != Some("ia") {
+        return Err(recusa(format!("{nome} não é um agente de IA no relay")));
+    }
+    Ok(())
+}
+
 fn nomes(lista: &str) -> BTreeSet<String> {
     lista.split(',').map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned).collect()
 }
@@ -289,7 +317,8 @@ fn revisar(loja: &Loja, fluxo: &Fluxo, perfis: &Result<Perfis, Recusa>) -> Resul
         Err(e) => format!("\n--- perfis ---\n{e}\n"),
         Ok(p) => p.iter().map(|(nome, p)| {
             let pastas: String = p.pastas.iter().map(|(n, c)| format!("também lê {n}: {}\n", c.display())).collect();
-            format!("\n--- perfil {nome} ({}) ---\n{pastas}{}\n", p.modelo, p.instrucoes.trim_end())
+            let assina = p.assina.as_ref().map(|a| format!("publica o relatório na sala como {a}\n")).unwrap_or_default();
+            format!("\n--- perfil {nome} ({}) ---\n{pastas}{assina}{}\n", p.modelo, p.instrucoes.trim_end())
         }).collect(),
     };
     let sobe = if fluxo.sobe_branch() { "\nSOBE uma branch nova no repositório, em nome do seu git" } else { "" };

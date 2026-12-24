@@ -13,21 +13,12 @@ import { textos } from "@/shared/lib/textos";
 import { useMexerFluxo } from "./api";
 import { Fluxograma } from "./Fluxograma";
 import {
-  checar, destinoDe, idLivre, ligar, noNovo, nosDe, organizar, portasDe, ROTULOS, rotuloPorta, simular, tipoDe, TIPOS_NO,
+  apagarNo, checar, destinoDe, fontesDe, idLivre, ligar, noNovo, nosDe, opcoesDe, organizar, portasDe, renomear, ROTULOS, rotuloPorta, simular, tipoDe, TIPOS_NO, trocarOpcoes,
   type DocFluxo, type Escolhas, type Layout, type No, type TipoNo, type Valor,
 } from "./grafo";
 
 const t = textos.fluxos;
 const ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
-
-/** Troca o id de um nó e todas as setas que apontavam para ele. */
-function renomear(nos: No[], antigo: string, novo: string): No[] {
-  return nos.map((n) => {
-    let m: No = n.id === antigo ? { ...n, id: novo } : n;
-    for (const porta of portasDe(m)) if (destinoDe(m, porta) === antigo) m = ligar(m, porta, novo);
-    return m;
-  });
-}
 
 const linhas = (v: Valor | undefined) => Array.isArray(v) ? v.map(String).join("\n") : "";
 const deLinhas = (s: string) => s.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -40,6 +31,42 @@ function CampoTexto({ rotulo, valor, aoMudar, mono, varias }: { rotulo: string; 
         ? <Textarea value={valor} rows={4} onChange={(e) => aoMudar(e.target.value)} className={cn("text-xs", mono && "font-mono")} />
         : <Input value={valor} onChange={(e) => aoMudar(e.target.value)} className={cn("h-8 text-xs", mono && "font-mono")} />}
     </div>
+  );
+}
+
+/** Campos do `code_agent`: perfil, acesso, tarefa, o que ele recebe e o veredito que devolve. */
+function CamposDeCodigo({ no, nos, sub, campo, aoMudar }: {
+  no: No; nos: No[]; sub: (k: string, v: Valor) => void; campo: (k: string, v: Valor | undefined) => void; aoMudar: (n: No) => void;
+}) {
+  const c = no.code_agent as { profile?: string; access?: string; prompt?: string; context?: string[] };
+  const contexto = c.context ?? [];
+  // Texto à parte: a linha que ainda está vazia sumiria a cada tecla.
+  const [opcoes, setOpcoes] = useState(() => opcoesDe(no).join("\n"));
+  return (
+    <>
+      <CampoTexto rotulo={t.campos.perfil} mono valor={c.profile ?? ""} aoMudar={(v) => sub("profile", v)} />
+      <div className="grid gap-1">
+        <Label htmlFor="no-acesso" className="text-xs">{t.campos.acesso}</Label>
+        <NativeSelect id="no-acesso" className="h-8 text-xs" value={c.access ?? "read"} onChange={(e) => sub("access", e.target.value)}>
+          <option value="read">{t.acessos.read}</option>
+          <option value="write">{t.acessos.write}</option>
+        </NativeSelect>
+        {c.access === "write" && <p className="text-xs text-muted-foreground">{t.acessoDica}</p>}
+      </div>
+      <CampoTexto rotulo={t.campos.prompt} varias valor={c.prompt ?? ""} aoMudar={(v) => sub("prompt", v)} />
+      <fieldset className="grid gap-1">
+        <legend className="mb-1 text-xs font-medium">{t.campos.contexto}</legend>
+        {fontesDe(nos, no.id).map((f) => (
+          <label key={f} className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={contexto.includes(f)}
+              onChange={(e) => sub("context", e.target.checked ? [...contexto, f] : contexto.filter((x) => x !== f))} />
+            {t.fontes[f] ?? <span className="font-mono">{f}</span>}
+          </label>
+        ))}
+      </fieldset>
+      <CampoTexto rotulo={t.campos.veredito} mono varias valor={opcoes} aoMudar={(v) => { setOpcoes(v); aoMudar(trocarOpcoes(no, deLinhas(v))); }} />
+      <CampoTexto rotulo={t.campos.tempoNo} mono valor={String(no.timeout ?? "")} aoMudar={(v) => campo("timeout", v)} />
+    </>
   );
 }
 
@@ -71,8 +98,8 @@ function PainelNo({ no, nos, aoMudar, aoRenomear, aoApagar }: { no: No; nos: No[
           onBlur={() => { if (idOk && id !== no.id) aoRenomear(id); else setId(no.id); }} />
       </div>
       <CampoTexto rotulo={t.rotulo} valor={typeof no.label === "string" ? no.label : ""} aoMudar={(v) => campo("label", v)} />
-      {tipo === "clone" && <>
-        <CampoTexto rotulo={t.campos.repo} mono valor={String(no.clone ?? "")} aoMudar={(v) => campo("clone", v)} />
+      {(tipo === "clone" || tipo === "worktree") && <>
+        <CampoTexto rotulo={t.campos.repo} mono valor={String(no[tipo] ?? "")} aoMudar={(v) => campo(tipo, v)} />
         <CampoTexto rotulo={t.campos.ref} mono valor={String(no.ref ?? "")} aoMudar={(v) => campo("ref", v)} />
       </>}
       {tipo === "run" && <>
@@ -87,6 +114,11 @@ function PainelNo({ no, nos, aoMudar, aoRenomear, aoApagar }: { no: No; nos: No[
         <CampoTexto rotulo={t.campos.porta} mono valor={String(obj.port ?? "")} aoMudar={(v) => sub("port", Number(v) || 0)} />
       </>}
       {tipo === "agent" && <CampoTexto rotulo={t.campos.prompt} varias valor={String(no.agent ?? "")} aoMudar={(v) => campo("agent", v)} />}
+      {tipo === "code_agent" && <CamposDeCodigo key={no.id} no={no} nos={nos} sub={sub} aoMudar={mudar} campo={campo} />}
+      {tipo === "push_branch" && <>
+        <CampoTexto rotulo={t.campos.mensagem} valor={String(obj.message ?? "")} aoMudar={(v) => sub("message", v)} />
+        <p className="text-xs text-muted-foreground">{t.pushDica}</p>
+      </>}
       {tipo === "if" && <CampoTexto rotulo={t.campos.condicao} mono valor={String(no.if ?? "")} aoMudar={(v) => campo("if", v)} />}
       {tipo === "repeat_until" && <>
         <CampoTexto rotulo={t.campos.condicao} mono valor={String(obj.until ?? "")} aoMudar={(v) => sub("until", v)} />
@@ -204,11 +236,7 @@ export default function EditorFluxo({ sala, inicial, layoutInicial, aberto, fech
     setSelecionado(id);
   };
   const apagar = (id: string) => {
-    mudarNos((ns) => ns.filter((n) => n.id !== id).map((n) => {
-      let m = n;
-      for (const porta of portasDe(m)) if (destinoDe(m, porta) === id) m = ligar(m, porta, porta.startsWith("case:") ? "" : undefined);
-      return m;
-    }));
+    mudarNos((ns) => apagarNo(ns, id));
     if (selecionado === id) setSelecionado(null);
   };
   const documento = (): DocFluxo => {

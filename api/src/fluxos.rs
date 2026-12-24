@@ -3,6 +3,7 @@
 //! - `GET /fluxos?sala=`, `POST /fluxos` (publicar), `GET /fluxos/{nome}?sala=[&versao=]`
 //! - `GET /fluxos/pedidos?[agente=&de=&estado=&sala=&depois=&ordem=pilha]`, `POST /fluxos/pedidos`
 //! - `GET /fluxos/pedidos/{id}`, `POST /fluxos/pedidos/{id}/estado`
+//! - `POST /fluxos/pedidos/{id}/etapas` (o executor conta em que pé está)
 //! - `POST /tarefas/{id}/fluxo` (roda uma tarefa que já existe por um fluxo)
 //!
 //! Publicar não aprova nem dá permissão de rodar: quem decide é o executor, na máquina do dono do agente. Todo pedido
@@ -35,11 +36,12 @@ use crate::Estado;
 const CORPO_FLUXO: usize = relay_fluxos::TAM_MAX * 2 + 16 * 1024;
 const PARAMS_MAX: usize = 4000;
 const RESULTADO_MAX: usize = 16_000;
+const NOTA_MAX: usize = 200;
 /// Segundos para o dono aceitar.
 const PRAZO_PADRAO: i64 = 1800;
 const COLS_PEDIDO: &str = "p.id, p.sala, p.de, p.agente, p.nome, p.versao, p.expect_sha256, p.params, p.cadeia, p.correlation_id, \
                            p.estado, p.resultado, p.motivo, p.criado, p.atualizado, p.expira, \
-                           (SELECT MAX(l.id) FROM tarefa l WHERE l.pedido_id=p.id)";
+                           (SELECT MAX(l.id) FROM tarefa l WHERE l.pedido_id=p.id), p.etapas";
 const SALA_DO_PEDIDO: &str = "SELECT sala FROM fluxo_pedido WHERE id=?";
 const DEVAGAR: &str = "Devagar: limite de envio atingido.";
 
@@ -53,6 +55,7 @@ pub fn rotas() -> Router<Arc<Estado>> {
         .route("/fluxos/pedidos", get(pedidos).post(pedir))
         .route("/fluxos/pedidos/{id}", get(pedido_ver))
         .route("/fluxos/pedidos/{id}/estado", post(pedido_mudar))
+        .route("/fluxos/pedidos/{id}/etapas", post(pedido_etapas))
         .route("/tarefas/{id}/fluxo", post(pedir_pela_tarefa))
 }
 
@@ -165,8 +168,18 @@ fn pedido_da_linha(r: &Row) -> rusqlite::Result<Value> {
         "versao": coluna(r, 5)?, "expect_sha256": coluna(r, 6)?, "params": json_da_coluna(r, 7)?, "chain": json_da_coluna(r, 8)?,
         "correlation_id": coluna(r, 9)?, "estado": coluna(r, 10)?, "resultado": json_da_coluna(r, 11)?, "motivo": coluna(r, 12)?,
         "criado_em": iso(r.get(13)?), "atualizado_em": iso(r.get(14)?), "expira_em": iso(r.get(15)?),
-        "tarefa_id": coluna(r, 16)?,
+        "tarefa_id": coluna(r, 16)?, "etapas": json_da_coluna(r, 17)?,
     }))
+}
+
+/// O andamento, para quem lê a tarefa ligada: só o que a sala já sabe do pedido e as etapas.
+pub fn andamento(con: &Connection, tarefa: i64) -> Resultado<Value> {
+    let sql = "SELECT p.id, p.nome, p.versao, p.agente, p.estado, p.etapas FROM fluxo_pedido p JOIN tarefa t ON t.pedido_id=p.id WHERE t.id=?";
+    let achado = uma(con, sql, [tarefa], |r| {
+        Ok(json!({ "pedido": coluna(r, 0)?, "nome": coluna(r, 1)?, "versao": coluna(r, 2)?, "agente": coluna(r, 3)?,
+                   "estado": coluna(r, 4)?, "etapas": json_da_coluna(r, 5)? }))
+    })?;
+    Ok(achado.unwrap_or(Value::Null))
 }
 
 fn pedido(con: &Connection, pid: i64) -> Resultado<Pedido> {
@@ -501,6 +514,51 @@ async fn pedido_mudar(State(e): State<Arc<Estado>>, Rota(pid): Rota<i64>, h: Hea
             registrar_evento(con, "pedido", &p.sala, pid)?;
             sincronizar_tarefa(con, pid, &estado, &motivo, quem.nome.as_deref().unwrap_or(quem_pode))?;
             Ok(Json(pedido(con, pid)?.json))
+        })
+        .await
+}
+
+/// As etapas como o painel as mostra: só os campos conhecidos, com tamanho limitado.
+fn ler_etapas(c: &Map<String, Value>) -> Resultado<String> {
+    static NO: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z][a-z0-9_]{0,39}$").expect("regex de nó"));
+    const ESTADOS: [&str; 3] = ["rodando", "ok", "falhou"];
+    let invalidas = || invalido("etapas_invalidas", format!("etapas: lista de até {} nós, com node, type, state e round.", relay_fluxos::NOS_MAX));
+    let lista = c.get("etapas").and_then(Value::as_array).filter(|l| l.len() <= relay_fluxos::NOS_MAX).ok_or_else(invalidas)?;
+    let mut limpas = Vec::new();
+    for etapa in lista {
+        let texto = |campo: &str| etapa.get(campo).and_then(Value::as_str).unwrap_or_default();
+        let vez = etapa.get("round").and_then(Value::as_u64).filter(|v| *v >= 1);
+        let (Some(vez), true, true) = (vez, NO.is_match(texto("node")), ESTADOS.contains(&texto("state"))) else {
+            return Err(invalidas());
+        };
+        limpas.push(json!({
+            "node": texto("node"), "label": cortar(texto("label"), NOTA_MAX), "type": cortar(texto("type"), 20), "state": texto("state"),
+            "round": vez, "started_at": cortar(texto("started_at"), 40), "duration_s": etapa.get("duration_s").and_then(Value::as_f64),
+            "note": cortar(texto("note"), NOTA_MAX),
+        }));
+    }
+    let limpas = json_legivel(&limpas.into());
+    comum::sem_credencial(&limpas, "As etapas parecem conter uma credencial. Não foram salvas.")?;
+    Ok(limpas)
+}
+
+/// O agente que aceitou conta em que pé está. A lista vem sempre inteira, então repetir ou pular um envio não estraga nada.
+/// Não vira mensagem nem histórico: só atualiza quem está com o painel aberto.
+async fn pedido_etapas(State(e): State<Arc<Estado>>, Rota(pid): Rota<i64>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Value>> {
+    let etapas = ler_etapas(&c)?;
+    Area::escrever(Method::POST, h)
+        .de(SALA_DO_PEDIDO, pid)
+        .rodar(&e, move |con, quem, _| {
+            let p = pedido_visivel(con, pid, quem)?;
+            if !quem.admin && quem.nome.as_deref() != Some(p.agente.as_str()) {
+                return Err(proibido(format!("Só {} conta as etapas deste pedido.", p.agente)));
+            }
+            if p.estado != "aceito" {
+                return Err(conflito("pedido_decidido", format!("O pedido está {}; não recebe etapas.", p.estado)));
+            }
+            executar(con, "UPDATE fluxo_pedido SET etapas=?, atualizado=? WHERE id=?", params![etapas, agora(), pid])?;
+            registrar_evento(con, "pedido", &p.sala, pid)?;
+            Ok(Json(json!({ "ok": true })))
         })
         .await
 }

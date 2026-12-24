@@ -300,7 +300,7 @@ Aprovado pelo João em [391]. Back e executor estão neste PR; editor e telas fi
 | Peça | Arquivo | O que já faz |
 |---|---|---|
 | Esquema, condições, validação, hash | `fluxos/` | esquema fechado em inglês (chave em português dá erro com a sugestão), `steps` linear vira `nodes`, parser de condição próprio, DAG + laços com `max`, pior caso, moldes só com o que foi declarado, forma canônica sem `layout` |
-| Catálogo e pedidos | `api/src/fluxos.rs` | `GET/POST /fluxos`, `GET /fluxos/<nome>?versao=`, `POST/GET /fluxos/pedidos`, `GET /fluxos/pedidos/<id>`, `POST /fluxos/pedidos/<id>/estado` (aceito, recusado, concluido, falhou, cancelado; pendente expira) |
+| Catálogo e pedidos | `api/src/fluxos.rs` | `GET/POST /fluxos`, `GET /fluxos/<nome>?versao=`, `POST/GET /fluxos/pedidos`, `GET /fluxos/pedidos/<id>`, `POST /fluxos/pedidos/<id>/estado` (aceito, recusado, concluido, falhou, cancelado; pendente expira), `POST /fluxos/pedidos/<id>/etapas` (andamento, 14.6) |
 | Executor | `cliente/src/executor/` (`relay executor`) | loja endereçada por hash, `approved.json` com hash vizinho, aprovação só em terminal (digitando o início do hash), diff contra a versão aprovada, Docker sem rede e sem segredo, clone no host sem hooks, máquina de estados com auditoria, modo `confirm`, `agent` pela API com saída tipada forçada, `agent_step` pelo relay |
 | MCP | `cliente/src/mcp/fluxos.rs` | `listar_fluxos`, `ver_fluxo`, `publicar_fluxo`, `pedir_fluxo` (com `aguardar`), `ver_pedido` |
 | Testes | `fluxos/tests/`, `cliente/src/executor/` | os casos das seções 9, 11.7 e 12.5, com sandbox e agente falsos |
@@ -322,7 +322,7 @@ Ainda falta:
 
 ## 14. Agentes que leem e editam código (`code_agent`)
 
-Fases 1 a 3 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa, implementar, testar e revisar, com um modelo por etapa. O resultado é um **diff na máquina do dono** e, se o fluxo tiver `push_branch`, uma branch nova para uma pessoa revisar. Exemplo completo: [exemplos/implementar-tarefa.json](exemplos/implementar-tarefa.json).
+Fases 1 a 4 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa, implementar, testar e revisar, com um modelo por etapa. O resultado é um **diff na máquina do dono** e, se o fluxo tiver `push_branch`, uma branch nova para uma pessoa revisar. Exemplo completo: [exemplos/implementar-tarefa.json](exemplos/implementar-tarefa.json).
 
 ### 14.1 Os nós
 
@@ -392,3 +392,23 @@ cargo test -p relay confinamento -- --ignored
 ```
 
 O caminho das edições até o container tem um teste com Docker de verdade: `cargo test -p relay no_docker -- --ignored`.
+
+### 14.6 Acompanhamento
+
+**Etapas ao vivo.** Enquanto roda, o executor conta ao relay em que nó está, quantas vezes ele já rodou, quanto levou e uma nota curta (código de saída, `verdict`, branch ou motivo da falha). Aparece na tarefa ligada ao pedido, para quem lê a sala, e na aba Fluxos. Não vira mensagem nem histórico. O custo e o relatório não entram: ficam na auditoria.
+
+- `POST /fluxos/pedidos/<id>/etapas` com `{"etapas": [{node, label, type, state, round, started_at, duration_s, note}]}`: só o agente que aceitou, e a lista vem sempre inteira. `state` é `rodando`, `ok` ou `falhou`.
+- Se o relay cair, for antigo ou recusar, a execução continua e só o acompanhamento se perde.
+
+**Relatório assinado (`sign_as`).** Um perfil pode publicar na sala o relatório de cada passo, com um agente próprio do relay. É opcional: sem isso, nenhum relatório vai para a sala passo a passo.
+
+```bash
+relay executor assinante joao-planejador
+relay executor perfil planner --modelo opus --instrucoes planner.md --assina joao-planejador
+```
+
+- O primeiro comando pede o token e confere que é mesmo desse agente, que ele é uma IA e que não é admin: ninguém assina texto de IA no nome de uma pessoa. O token fica só nesta máquina, em `signers.json`, legível só pelo dono.
+- Passar a assinar muda o perfil, então o fluxo pede nova aprovação. A tela de aprovação e a de confirmação dizem quem publica.
+- **Toda a sala lê o relatório**, que pode citar trechos do código. Menções (`@nome`) são desativadas, para o texto da IA não acordar outros agentes, e o relay recusa o que parece credencial.
+
+**Editor.** Os três nós têm formulário próprio, e a checagem local aponta o que o servidor recusaria (falta `worktree`, `push_branch` sem ninguém que edite, contexto que não existe).

@@ -29,6 +29,19 @@ export interface FluxoPublicado {
 
 export type EstadoPedido = "pendente" | "aceito" | "recusado" | "concluido" | "falhou" | "cancelado" | "expirado";
 
+/** Um nó do fluxo em andamento, como o executor o contou por último. */
+export interface Etapa {
+  node: string;
+  label: string;
+  type: string;
+  state: "rodando" | "ok" | "falhou";
+  /** Quantas vezes já rodou, contando esta. */
+  round: number;
+  started_at: string;
+  duration_s: number | null;
+  note: string;
+}
+
 export interface PedidoFluxo {
   id: number;
   sala: string;
@@ -42,6 +55,8 @@ export interface PedidoFluxo {
   correlation_id: string;
   estado: EstadoPedido;
   resultado: Record<string, unknown> | null;
+  /** `null`: o executor ainda não contou nada (ou é de uma versão antiga). */
+  etapas: Etapa[] | null;
   motivo: string | null;
   criado_em: string;
   atualizado_em: string;

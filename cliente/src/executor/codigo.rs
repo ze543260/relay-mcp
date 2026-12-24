@@ -211,7 +211,7 @@ mod testes {
 
     fn perfil(pastas: &[(&str, &Path)]) -> Perfil {
         let pastas = pastas.iter().map(|(n, p)| ((*n).to_owned(), p.to_path_buf())).collect();
-        Perfil { modelo: "opus".into(), instrucoes: "Você revisa arquitetura.".into(), pastas }
+        Perfil { modelo: "opus".into(), instrucoes: "Você revisa arquitetura.".into(), pastas, assina: None }
     }
 
     fn veredito() -> BTreeMap<String, Saida> {

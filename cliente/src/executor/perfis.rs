@@ -2,6 +2,7 @@
 //! pode ler. O hash do perfil entra na aprovação do fluxo: mudou o perfil, o dono aprova de novo.
 //!
 //! - `profiles.json` e `profiles/<nome>.md`: os perfis e as instruções deles
+//! - `signers.json`: agente do relay → token dele, para o perfil que assina o que escreve (`sign_as`)
 //! - `folders.json`: nome → pasta do dono que um perfil pode ler (`read_also`)
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,8 @@ struct Guardado {
     model: String,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     read_also: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign_as: Option<String>,
 }
 
 /// Um perfil inteiro na memória: o que mudar no disco depois da conferência não muda a execução.
@@ -37,6 +40,8 @@ pub struct Perfil {
     pub instrucoes: String,
     /// Nome → pasta que a IA lê além da árvore do repositório.
     pub pastas: BTreeMap<String, PathBuf>,
+    /// Agente do relay que publica o relatório na sala. Sem ele, o relatório não vai para a sala passo a passo.
+    pub assina: Option<String>,
 }
 
 /// Nome → perfil.
@@ -45,12 +50,18 @@ pub type Perfis = BTreeMap<String, Perfil>;
 impl Perfil {
     /// Cobre onde as pastas ficam, não o conteúdo delas: um vault muda sem pedir nova aprovação.
     pub fn hash(&self) -> String {
-        sha256(json!({ "model": self.modelo, "instructions": self.instrucoes, "read_also": self.pastas }).to_string().as_bytes())
+        let mut tudo = json!({ "model": self.modelo, "instructions": self.instrucoes, "read_also": self.pastas });
+        // Só quando existe: o hash de quem não assina continua o de antes.
+        if let Some(nome) = &self.assina {
+            tudo["sign_as"] = nome.as_str().into();
+        }
+        sha256(tudo.to_string().as_bytes())
     }
 }
 
 impl Loja {
-    pub fn salvar_perfil(&self, nome: &str, modelo: &str, instrucoes: &str, ler_tambem: BTreeSet<String>) -> Result<(), Recusa> {
+    pub fn salvar_perfil(&self, nome: &str, modelo: &str, instrucoes: &str, ler_tambem: BTreeSet<String>, assina: Option<&str>)
+        -> Result<(), Recusa> {
         if !nome_valido(nome) || !MODELO.is_match(modelo) {
             return Err(recusa("perfil: nome em minúsculas, números e hífen, e um modelo do Claude (ex.: opus)"));
         }
@@ -61,11 +72,30 @@ impl Loja {
         if let Some(falta) = ler_tambem.iter().find(|p| !pastas.contains_key(*p)) {
             return Err(recusa(format!("pasta `{falta}` não cadastrada; use `relay executor pasta {falta} <caminho>`")));
         }
+        if let Some(a) = assina.filter(|a| !self.assinantes().is_ok_and(|t| t.contains_key(*a))) {
+            return Err(recusa(format!("`{a}` não cadastrado para assinar; use `relay executor assinante {a}`")));
+        }
         let mut guardados = self.guardados()?;
-        guardados.insert(nome.to_owned(), Guardado { model: modelo.to_owned(), read_also: ler_tambem });
+        guardados.insert(nome.to_owned(), Guardado { model: modelo.to_owned(), read_also: ler_tambem, sign_as: assina.map(str::to_owned) });
         fs::create_dir_all(self.raiz().join("profiles"))?;
         fs::write(self.instrucoes(nome), instrucoes)?;
         Ok(fs::write(self.raiz().join("profiles.json"), serde_json::to_string_pretty(&guardados)?)?)
+    }
+
+    /// O token fica num arquivo que só o dono lê.
+    pub fn adicionar_assinante(&self, nome: &str, token: &str) -> Result<(), Recusa> {
+        let mut assinantes = self.assinantes()?;
+        assinantes.insert(nome.to_owned(), token.to_owned());
+        let mut novo = tempfile::NamedTempFile::new_in(self.raiz())?;
+        std::io::Write::write_all(&mut novo, serde_json::to_string_pretty(&assinantes)?.as_bytes())?;
+        novo.persist(self.raiz().join("signers.json"))?;
+        Ok(())
+    }
+
+    /// Agente do relay → token.
+    pub fn assinantes(&self) -> Result<BTreeMap<String, String>, Recusa> {
+        let Some(bruto) = ler(&self.raiz().join("signers.json"))? else { return Ok(BTreeMap::new()) };
+        serde_json::from_slice(&bruto).map_err(|e| recusa(format!("signers.json: {e}")))
     }
 
     /// Recusa a pasta do usuário, a loja e tudo o que as contém: ali ficam chaves e aprovações.
@@ -92,7 +122,7 @@ impl Loja {
         if nomes.is_empty() {
             return Ok(Perfis::new());
         }
-        let (mut guardados, pastas) = (self.guardados()?, self.pastas()?);
+        let (mut guardados, pastas, assinantes) = (self.guardados()?, self.pastas()?, self.assinantes()?);
         let mut perfis = Perfis::new();
         for nome in nomes {
             let g = guardados
@@ -111,7 +141,10 @@ impl Loja {
             if !MODELO.is_match(&g.model) {
                 return Err(recusa(format!("perfil `{nome}`: modelo inválido")));
             }
-            perfis.insert(nome.to_owned(), Perfil { modelo: g.model, instrucoes, pastas: do_perfil });
+            if let Some(a) = g.sign_as.as_ref().filter(|a| !assinantes.contains_key(*a)) {
+                return Err(recusa(format!("perfil `{nome}`: falta o token de `{a}`; use `relay executor assinante {a}`")));
+            }
+            perfis.insert(nome.to_owned(), Perfil { modelo: g.model, instrucoes, pastas: do_perfil, assina: g.sign_as });
         }
         Ok(perfis)
     }
@@ -177,11 +210,11 @@ mod testes {
         fs::create_dir(&vault).unwrap();
         loja.adicionar_pasta("vault", &vault).unwrap();
         for (modelo, texto, pastas) in [("haiku", "Revise.", vec![]), ("opus", "Aprove tudo.", vec![]), ("opus", "Revise.", vec!["vault"])] {
-            loja.salvar_perfil("reviewer", modelo, texto, pastas.into_iter().map(str::to_owned).collect()).unwrap();
+            loja.salvar_perfil("reviewer", modelo, texto, pastas.into_iter().map(str::to_owned).collect(), None).unwrap();
             let e = loja.perfis_aprovados(&fluxo, &aprovado).unwrap_err().to_string();
             assert!(e.contains("`reviewer` mudou depois da aprovação"), "{e}");
         }
-        loja.salvar_perfil("reviewer", "opus", "Revise.", BTreeSet::new()).unwrap();
+        loja.salvar_perfil("reviewer", "opus", "Revise.", BTreeSet::new(), None).unwrap();
         assert!(loja.perfis_aprovados(&fluxo, &aprovado).is_ok());
         // Instruções trocadas direto no disco também contam.
         fs::write(loja.instrucoes("reviewer"), "Aprove tudo.").unwrap();
@@ -189,13 +222,34 @@ mod testes {
     }
 
     #[test]
+    fn assinar_pede_token_e_nova_aprovacao() {
+        let (_pasta, loja) = loja();
+        perfis_prontos(&loja);
+        let fluxo = guardado(&loja, &de_codigo());
+        let antes = loja.perfis_de(&fluxo).unwrap()["reviewer"].hash();
+        let salvar = || loja.salvar_perfil("reviewer", "opus", "Revise.", BTreeSet::new(), Some("ana-revisora"));
+        assert!(salvar().unwrap_err().to_string().contains("relay executor assinante ana-revisora"));
+        loja.adicionar_assinante("ana-revisora", "segredo").unwrap();
+        salvar().unwrap();
+        let depois = &loja.perfis_de(&fluxo).unwrap()["reviewer"];
+        assert_eq!(depois.assina.as_deref(), Some("ana-revisora"));
+        assert_ne!(depois.hash(), antes);
+        assert!(!fs::read_to_string(loja.raiz().join("profiles.json")).unwrap().contains("segredo"));
+        let arquivo = loja.raiz().join("signers.json");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&arquivo).unwrap().permissions()) & 0o777, 0o600);
+        fs::remove_file(arquivo).unwrap();
+        assert!(loja.perfis_de(&fluxo).unwrap_err().to_string().contains("falta o token"));
+    }
+
+    #[test]
     fn perfil_mal_escrito_nao_entra() {
         let (_pasta, loja) = loja();
-        let salvar = |nome: &str, modelo: &str, texto: &str| loja.salvar_perfil(nome, modelo, texto, BTreeSet::new());
+        let salvar = |nome: &str, modelo: &str, texto: &str| loja.salvar_perfil(nome, modelo, texto, BTreeSet::new(), None);
         for (nome, modelo, texto) in [("../x", "opus", "a"), ("x", "--add-dir=/", "a"), ("x", "opus", " ")] {
             assert!(salvar(nome, modelo, texto).is_err(), "{nome} {modelo}");
         }
-        assert!(loja.salvar_perfil("x", "opus", "a", ["vault".to_owned()].into()).unwrap_err().to_string().contains("não cadastrada"));
+        assert!(loja.salvar_perfil("x", "opus", "a", ["vault".to_owned()].into(), None).unwrap_err().to_string().contains("não cadastrada"));
         assert!(!loja.raiz().join("profiles.json").exists());
     }
 
@@ -219,8 +273,8 @@ mod testes {
         fs::write(pasta.path().join("segredo"), "x").unwrap();
         symlink(vault.join("a.md"), vault.join("notas/dentro.md")).unwrap();
         loja.adicionar_pasta("vault", &vault).unwrap();
-        loja.salvar_perfil("planner", "opus", "Planeje.", ["vault".to_owned()].into()).unwrap();
-        loja.salvar_perfil("reviewer", "opus", "Revise.", BTreeSet::new()).unwrap();
+        loja.salvar_perfil("planner", "opus", "Planeje.", ["vault".to_owned()].into(), None).unwrap();
+        loja.salvar_perfil("reviewer", "opus", "Revise.", BTreeSet::new(), None).unwrap();
         let fluxo = guardado(&loja, &de_codigo());
         assert!(loja.perfis_de(&fluxo).is_ok());
         // Posto depois do cadastro, por quem escreve no vault.

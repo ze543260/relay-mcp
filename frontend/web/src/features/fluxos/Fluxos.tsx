@@ -6,6 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { textos } from "@/shared/lib/textos";
 import { useFluxos, useMexerFluxo, usePedidos, type EstadoPedido, type FluxoPublicado, type PedidoFluxo } from "./api";
+import { Etapas } from "./Etapas";
 import { MODELO, type DocFluxo } from "./grafo";
 
 // React Flow só carrega quando um fluxo abre.
@@ -34,6 +35,7 @@ function Pedido({ p, eu, admin }: { p: PedidoFluxo; eu: string; admin: boolean }
             disabled={cancelar.isPending} onClick={() => cancelar.mutate(p.id)}><XIcon /></Button>
         )}
       </div>
+      {!!p.etapas?.length && (aberto || p.estado === "aceito") && <div className="mt-2 border-t pt-2"><Etapas etapas={p.etapas} estado={p.estado} /></div>}
       {(p.motivo || p.resultado || Object.keys(p.params).length > 0) && (
         <button type="button" className="mt-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => setAberto(!aberto)}>
           {aberto ? t.esconderDetalhes : t.verDetalhes}

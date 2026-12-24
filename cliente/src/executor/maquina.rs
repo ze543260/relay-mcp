@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::agente::Agente;
+use super::aovivo::AoVivo;
 use super::codigo::{Escrita, Leitura, Resposta};
 use super::entrega::{uma_linha, Envio};
 use super::escrita::comandos;
@@ -46,6 +47,8 @@ pub struct Ordem<'a> {
     pub perfis: Perfis,
     /// Lida uma vez, antes de o dono confirmar: editar a tarefa depois não muda a execução.
     pub tarefa: Option<Tarefa>,
+    /// Para onde contar o andamento.
+    pub ao_vivo: Option<AoVivo>,
 }
 
 /// O texto da tarefa ligada ao pedido, como estava quando ele foi atendido.
@@ -164,6 +167,7 @@ struct Maquina<'a, S, A, P, D> {
     /// Dólares dos passos `code_agent`.
     gasto: f64,
     trilha: Vec<Evento>,
+    ao_vivo: Option<AoVivo>,
 }
 
 /// Roda um fluxo já aprovado e grava a auditoria. `Err` é só o que impede até de registrar.
@@ -175,7 +179,7 @@ where
     D: AsyncFn(&str) -> bool,
 {
     let inicio = Instant::now();
-    let Ordem { fluxo, params, quem_pediu, eu, sala, mut cadeia, perfis, tarefa } = ordem;
+    let Ordem { fluxo, params, quem_pediu, eu, sala, mut cadeia, perfis, tarefa, ao_vivo } = ordem;
     cadeia.push(format!("{eu}:{}@{}", fluxo.nome, fluxo.versao));
     // Criada antes da máquina para sair depois dela: largada no meio, a execução derruba o container primeiro.
     let pasta = pasta_temporaria()?;
@@ -205,6 +209,7 @@ where
         escreveu: false,
         gasto: 0.0,
         trilha: Vec::new(),
+        ao_vivo,
     };
     let (result, reason) = match maquina.rodar().await {
         Ok(()) => ("falhou", Some("fluxo terminou sem `end`".to_owned())),
@@ -215,6 +220,9 @@ where
     // Vale também para o que falhou: o trabalho feito até ali é do dono.
     let entregue = maquina.entregar(&loja.arquivo_do_diff(&run_id)).await;
     maquina.meios.sandbox.parar().await;
+    if let Some(ao_vivo) = maquina.ao_vivo.take() {
+        ao_vivo.encerrar().await;
+    }
     let (result, reason, diff_file) = match entregue {
         Ok(diff) => (result, reason, diff),
         Err(e) => ("falhou", Some(format!("{}não deu para gravar o diff: {e}", reason.map(|r| r + "; ").unwrap_or_default())), None),
@@ -294,7 +302,12 @@ where
         let (extras, quando) = no.retry.as_ref().map_or((0, None), |r| (r.times, r.when.as_ref()));
         for tentativa in 1.. {
             let ultima = tentativa > extras;
-            let ok = match self.tentar(nid, no).await {
+            if let Some(a) = &mut self.ao_vivo {
+                a.comecou(nid, no.label.as_deref(), &no.tipo);
+            }
+            let feito = self.tentar(nid, no).await;
+            self.contar(nid, &feito);
+            let ok = match feito {
                 Err(Parada::Falha(_)) if !ultima => continue,
                 Err(parada) => return Err(parada),
                 Ok(Feito::Vai(destino)) => return Ok(Some(destino)),
@@ -311,6 +324,26 @@ where
             self.registrar(nid, json!({ "type": "retry", "attempt": tentativa + 1 }));
         }
         Ok(no.next.as_deref())
+    }
+
+    /// Como o nó terminou, em poucas palavras, para quem acompanha.
+    fn contar(&mut self, nid: &str, feito: &Result<Feito<'_>, Parada>) {
+        let Some(ao_vivo) = &mut self.ao_vivo else { return };
+        let dados = self.trilha.last().filter(|e| e.node == nid).map(|e| &e.dados);
+        let campo = |nome: &str| dados.and_then(|d| d.get(nome));
+        let nota = match feito {
+            Err(Parada::Falha(motivo) | Parada::Erro(motivo)) => motivo.clone(),
+            _ if campo("timeout").is_some() => "sem resposta a tempo".into(),
+            _ => match (campo("exit_code"), campo("branch"), campo("outputs").and_then(Value::as_object)) {
+                (Some(codigo), ..) => format!("código {codigo}"),
+                (_, Some(branch), _) => branch.as_str().unwrap_or_default().to_owned(),
+                (.., Some(saidas)) => saidas.iter().map(|(k, v)| format!("{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
+                    .collect::<Vec<_>>().join(", "),
+                _ => String::new(),
+            },
+        };
+        let ok = matches!(feito, Ok(Feito::Passo { ok: true }) | Err(Parada::Fim));
+        ao_vivo.terminou(nid, ok, &nota);
     }
 
     async fn tentar(&mut self, nid: &'a str, no: &'a No) -> Result<Feito<'a>, Parada> {
@@ -477,7 +510,11 @@ where
                 };
                 dados["outputs"] = json!(valores);
                 self.registrar(nid, dados);
-                self.relatorios.push(format!("## {}\n\n{relatorio}", no.label.as_deref().unwrap_or(nid)));
+                let titulo = no.label.as_deref().unwrap_or(nid);
+                if let Some(a) = &self.ao_vivo {
+                    a.relatar(nid, &passo.profile, titulo, &relatorio);
+                }
+                self.relatorios.push(format!("## {titulo}\n\n{relatorio}"));
                 self.relatos.insert(nid, relatorio);
                 self.guardar_saidas(nid, valores);
                 Ok(Feito::Passo { ok: true })
@@ -601,7 +638,7 @@ mod testes {
         let Value::Object(params) = params else { panic!("params é objeto") };
         perfis_prontos(&loja);
         let perfis = loja.perfis_de(&fluxo).unwrap();
-        let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: "claude-bia", eu: "claude-ana", sala: "geral", cadeia: vec![], perfis, tarefa: Some(tarefa()) };
+        let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: "claude-bia", eu: "claude-ana", sala: "geral", cadeia: vec![], perfis, tarefa: Some(tarefa()), ao_vivo: None };
         let r = executar(&loja, ordem, meios).await.unwrap();
         let auditado: Value = serde_json::from_slice(&fs::read(&r.audit_file).unwrap()).unwrap();
         assert_eq!(auditado, serde_json::to_value(&r).unwrap());
@@ -901,7 +938,7 @@ mod testes {
         let (_pasta, loja) = loja();
         loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing", true).unwrap();
         for perfil in ["planner", "implementer", "reviewer-architecture", "reviewer-functional"] {
-            loja.salvar_perfil(perfil, "opus", "x", BTreeSet::new()).unwrap();
+            loja.salvar_perfil(perfil, "opus", "x", BTreeSet::new(), None).unwrap();
         }
         let doc: Value = serde_json::from_str(include_str!("../../../docs/exemplos/implementar-tarefa.json")).unwrap();
         let fluxo = guardado(&loja, &doc);
@@ -910,6 +947,7 @@ mod testes {
             let ordem = Ordem {
                 fluxo: &fluxo, params: [("repo".to_owned(), json!("joao/landing"))].into_iter().collect(), quem_pediu: "joao",
                 eu: "claude-ana", sala: "geral", cadeia: vec![], perfis: loja.perfis_de(&fluxo).unwrap(), tarefa: Some(tarefa()),
+                ao_vivo: None,
             };
             let r = executar(&loja, ordem, Meios { agente: AgenteFalso(json!({ "verdict": "ok" })), ..meios(&sandbox) }).await.unwrap();
             assert_eq!((da_trilha(&r, "repeat_until").len(), r.pushed.is_some()), (voltas, sobe), "{}", motivo(&r));

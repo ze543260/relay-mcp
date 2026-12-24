@@ -1,7 +1,7 @@
 //! Pedidos que chegam pela sala: confere contra o que foi aprovado aqui, pede a confirmação do dono quando é o caso, roda
 //! e devolve o resultado.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
@@ -11,10 +11,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::agente::{Agente, Claude};
+use super::aovivo::AoVivo;
 use super::loja::{Loja, Modo};
 use super::maquina::{executar, Meios, Ordem, Registro, Tarefa};
 use super::pares::{Pares, PeloRelay};
-use super::perfis::Perfis;
+use super::perfis::{Perfil, Perfis};
 use super::sandbox::{Docker, Sandbox};
 use super::{comeco, recusa, Recusa, PAUSA};
 use crate::relay::{tipar, Relay};
@@ -76,11 +77,22 @@ pub async fn ler_tarefa(relay: &Relay, fluxo: &Fluxo, id: Option<i64>) -> Result
     Ok(Some(tipar(relay.get(&format!("/tarefas/{id}"), &[]).await?)?))
 }
 
+/// Os agentes que assinam por estes perfis: perfil → conexão com o relay, no nome dele.
+pub fn assinantes(loja: &Loja, relay: &Relay, perfis: &Perfis) -> Result<BTreeMap<String, Relay>, Recusa> {
+    let tokens = loja.assinantes()?;
+    let de_um = |(perfil, p): (&String, &Perfil)| {
+        let nome = p.assina.as_deref()?;
+        Some((perfil.clone(), Relay::novo("executor", relay.url(), tokens.get(nome)?, nome)))
+    };
+    Ok(perfis.iter().filter_map(de_um).collect())
+}
+
 /// O que o dono lê antes de confirmar. A tarefa é texto de terceiros: sem caracteres de controle, ela não mexe no terminal.
 fn resumo(p: &Pedido, c: &Conferido, tarefa: Option<&Tarefa>) -> String {
     let mut texto = format!("{} pediu {}@{} com {}", p.de, c.fluxo.nome, c.fluxo.versao, json!(c.params));
     for (nome, perfil) in &c.perfis {
-        texto += &format!("\n   perfil {nome}: {}", perfil.modelo);
+        let assina = perfil.assina.as_ref().map(|a| format!(", publica o relatório na sala como {a}")).unwrap_or_default();
+        texto += &format!("\n   perfil {nome}: {}{assina}", perfil.modelo);
     }
     if c.fluxo.escreve() {
         texto += if c.fluxo.sobe_branch() {
@@ -133,9 +145,10 @@ where
     let conferido = async {
         let c = conferir(loja, &relay.nome, p)?;
         let tarefa = ler_tarefa(relay, &c.fluxo, p.tarefa_id).await?;
-        Ok::<_, Recusa>((c, tarefa))
+        let assinam = assinantes(loja, relay, &c.perfis)?;
+        Ok::<_, Recusa>((c, tarefa, assinam))
     };
-    let (conferido, tarefa) = match conferido.await {
+    let (conferido, tarefa, assinam) = match conferido.await {
         Ok(c) => c,
         Err(e) => {
             responder(json!({ "estado": "recusado", "motivo": e.to_string() })).await?;
@@ -151,7 +164,8 @@ where
     }
     responder(json!({ "estado": "aceito" })).await?;
     let Conferido { fluxo, params, cadeia, perfis, .. } = conferido;
-    let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &p.de, eu: &relay.nome, sala: &p.sala, cadeia, perfis, tarefa };
+    let ao_vivo = Some(AoVivo::novo(relay, Some(p.id), &format!("{}@{}", fluxo.nome, fluxo.versao), &p.sala, assinam));
+    let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &p.de, eu: &relay.nome, sala: &p.sala, cadeia, perfis, tarefa, ao_vivo };
     let r = match executar(loja, ordem, meios).await {
         Ok(r) => r,
         Err(e) => {
@@ -231,13 +245,15 @@ mod testes {
         base: String,
         pedidos: Arc<Mutex<Vec<Value>>>,
         catalogo: Arc<Mutex<Value>>,
+        /// Quem mandou, e o texto.
+        mensagens: Arc<Mutex<Vec<(String, String)>>>,
     }
 
     impl RelayFalso {
         fn no_ar() -> Self {
             let porta = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", porta.local_addr().unwrap());
-            let falso = Self { base, pedidos: Arc::default(), catalogo: Arc::default() };
+            let falso = Self { base, pedidos: Arc::default(), catalogo: Arc::default(), mensagens: Arc::default() };
             let atende = falso.clone();
             std::thread::spawn(move || porta.incoming().for_each(|c| atende.conexao(&c.unwrap())));
             falso
@@ -271,6 +287,10 @@ mod testes {
             let mut pedidos = self.pedidos.lock().unwrap();
             let (caminho, query) = caminho.split_once('?').unwrap_or((caminho, ""));
             let partes: Vec<&str> = caminho.split('/').skip(2).collect();
+            if caminho == "/mensagens" {
+                self.mensagens.lock().unwrap().push((quem.to_owned(), corpo["texto"].as_str().unwrap().to_owned()));
+                return json!({ "id": 1 });
+            }
             match (metodo, &partes[..]) {
                 ("GET", ["pedidos"]) => {
                     assert!(query.contains("estado=pendente") && query.contains("ordem=pilha"));
@@ -438,9 +458,53 @@ mod testes {
         assert!(r.report.contains("Linha 1"));
 
         // Perfil trocado depois da aprovação: recusado antes de perguntar.
-        loja.salvar_perfil("reviewer", "haiku", "Revise.", Default::default()).unwrap();
+        loja.salvar_perfil("reviewer", "haiku", "Revise.", Default::default(), None).unwrap();
         assert!(atender(&loja, &ana, &p, super::super::dubles::meios(&SandboxFalso::default())).await.unwrap().is_none());
         assert!(falso.pedido(1)["motivo"].as_str().unwrap().contains("`reviewer` mudou depois da aprovação"));
+    }
+
+    #[tokio::test]
+    async fn etapas_ao_vivo_e_relatorio_assinado() {
+        let ((_pasta, loja), falso) = (loja(), RelayFalso::no_ar());
+        loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing", false).unwrap();
+        perfis_prontos(&loja);
+        loja.adicionar_assinante("ana-revisora", "token").unwrap();
+        loja.salvar_perfil("reviewer", "opus", "Avise @claude-bia.", Default::default(), Some("ana-revisora")).unwrap();
+        let mut doc = de_codigo();
+        doc["nodes"][1]["next"] = json!("voltas");
+        doc["nodes"][3]["label"] = json!("Revisar");
+        let nos = doc["nodes"].as_array_mut().unwrap();
+        // Só passa na segunda volta, pelo código do `run`.
+        nos[2]["next"] = json!("revisao");
+        nos[3].as_object_mut().unwrap().remove("next");
+        nos.push(json!({ "id": "voltas", "repeat_until": { "until": "voltas.index == 1", "max": 3 }, "body": "plano", "after": "fim" }));
+        aprovar(&loja, &doc, Modo::Confirm);
+        falso.pedidos.lock().unwrap().push(novo(1, "claude-bia", json!({})));
+        *falso.catalogo.lock().unwrap() = serde_json::to_value(tarefa()).unwrap();
+        let p = pedido(json!({ "nome": "revisar-codigo", "versao": 1, "params": { "repo": "joao/landing", "pr": 7 }, "tarefa_id": 9 }));
+        let responde = async {
+            while !loja.confirmacao(1, "pending").exists() {
+                tokio::time::sleep(PAUSA).await;
+            }
+            assert!(fs::read_to_string(loja.confirmacao(1, "pending")).unwrap().contains("publica o relatório na sala como ana-revisora"));
+            super::super::responder(&loja, 1, "yes").unwrap();
+        };
+        let (ana, sandbox) = (falso.de("claude-ana"), SandboxFalso::com(&[("true", &[1])]));
+        let agente = AgenteFalso(json!({ "verdict": "ok" }));
+        let (r, ()) = tokio::join!(atender(&loja, &ana, &p, Meios { agente, ..meios(&sandbox) }), responde);
+        assert_eq!(r.unwrap().unwrap().reason, None);
+
+        let etapas = falso.pedido(1)["etapas"].clone();
+        let curtas: Vec<Value> = etapas.as_array().unwrap().iter().map(|e| json!([e["node"], e["state"], e["round"], e["note"]])).collect();
+        assert_eq!(json!(curtas), json!([
+            ["pasta", "ok", 1, null], ["testes", "falhou", 1, "código 1"], ["plano", "ok", 2, null], ["revisao", "ok", 2, "verdict: ok"],
+        ]));
+        assert!(etapas[3]["duration_s"].is_number() && etapas[3]["label"] == "Revisar" && etapas[3]["type"] == "code_agent");
+        // Só o perfil que assina publica, uma vez por volta, sem acordar ninguém com uma menção.
+        let mensagens = falso.mensagens.lock().unwrap();
+        assert_eq!(mensagens.len(), 2);
+        assert!(mensagens.iter().all(|(quem, texto)| quem == "ana-revisora" && !texto.contains("@claude-bia") && texto.contains("claude-bia")));
+        assert!(mensagens[1].1.starts_with("**Revisar** · `revisar-codigo@1`, pedido [[pedido:1]], 2ª vez\n\n"), "{}", mensagens[1].1);
     }
 
     #[tokio::test]
@@ -501,7 +565,7 @@ mod testes {
             ],
         }));
         let Value::Object(params) = json!({ "pr": 7 }) else { unreachable!() };
-        let ordem = Ordem { fluxo: &ship, params, quem_pediu: "claude-ana", eu: "claude-ana", sala: "geral", cadeia: vec![], perfis: Perfis::new(), tarefa: None };
+        let ordem = Ordem { fluxo: &ship, params, quem_pediu: "claude-ana", eu: "claude-ana", sala: "geral", cadeia: vec![], perfis: Perfis::new(), tarefa: None, ao_vivo: None };
         let sandbox = SandboxFalso::default();
         let Meios { sandbox: s, agente, dono, .. } = meios(&sandbox);
         let da_ana = executar(&loja_ana, ordem, Meios { sandbox: s, agente, pares: PeloRelay(falso.de("claude-ana")), dono });

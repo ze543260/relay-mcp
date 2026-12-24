@@ -116,6 +116,48 @@ export function organizar(nos: No[], layout?: Layout | null, forcar = false): La
   return saida;
 }
 
+/** O nó, sem ou com outro nome para `id` no contexto que ele recebe. */
+function trocarFonte(no: No, id: string, novo?: string): No {
+  const c = no.code_agent as { context?: string[] } | undefined;
+  if (!c?.context?.includes(id)) return no;
+  const context = novo ? c.context.map((f) => (f === id ? novo : f)) : c.context.filter((f) => f !== id);
+  return { ...no, code_agent: { ...c, context } };
+}
+
+/** Troca o id de um nó, todas as setas que apontavam para ele e o contexto de quem o lê. */
+export function renomear(nos: No[], antigo: string, novo: string): No[] {
+  return nos.map((n) => {
+    let m = trocarFonte(n.id === antigo ? { ...n, id: novo } : n, antigo, novo);
+    for (const porta of portasDe(m)) if (destinoDe(m, porta) === antigo) m = ligar(m, porta, novo);
+    return m;
+  });
+}
+
+export function apagarNo(nos: No[], id: string): No[] {
+  return nos.filter((n) => n.id !== id).map((n) => {
+    let m = trocarFonte(n, id);
+    for (const porta of portasDe(m)) if (destinoDe(m, porta) === id) m = ligar(m, porta, porta.startsWith("case:") ? "" : undefined);
+    return m;
+  });
+}
+
+/** O que um `code_agent` pode receber: a tarefa, o diff e os nós que deixam um texto. */
+export const fontesDe = (nos: No[], id: string): string[] =>
+  ["task", "diff", ...nos.filter((n) => n.id !== id && ["run", "code_agent"].includes(tipoDe(n) ?? "")).map((n) => n.id)];
+
+/** As opções da saída `verdict`, a que as condições costumam citar. */
+export function opcoesDe(no: No): string[] {
+  const v = (no.outputs as Record<string, Valor> | undefined)?.verdict as { from?: string[] } | undefined;
+  return Array.isArray(v?.from) ? v.from : [];
+}
+
+export function trocarOpcoes(no: No, opcoes: string[]): No {
+  const { verdict: _, ...outputs } = (no.outputs ?? {}) as Record<string, Valor>;
+  if (opcoes.length) outputs.verdict = { type: "choice", from: opcoes };
+  const { outputs: __, ...resto } = no;
+  return (Object.keys(outputs).length ? { ...resto, outputs } : resto) as No;
+}
+
 export interface Problema {
   no?: string;
   texto: string;
@@ -137,20 +179,33 @@ export function checar(doc: DocFluxo): Problema[] {
   }
   // Nós alcançados pelo corpo de um laço podem terminar sem `next` (o laço volta sozinho).
   const noCorpo = new Set<string>();
-  const porId = new Map(nos.map((n) => [n.id, n]));
-  for (const no of nos) {
-    let atual = typeof no.body === "string" ? porId.get(no.body) : undefined;
-    for (let i = 0; atual && i < nos.length; i++) {
-      noCorpo.add(atual.id);
-      atual = typeof atual.next === "string" ? porId.get(atual.next) : undefined;
-    }
+  const setas = setasDe(nos);
+  const fila = setas.filter((s) => s.porta === "body").map((s) => s.para);
+  for (let id = fila.pop(); id; id = fila.pop()) {
+    if (noCorpo.has(id)) continue;
+    noCorpo.add(id);
+    fila.push(...setas.filter((s) => s.de === id).map((s) => s.para));
   }
+  const edita = nos.some((n) => (n.code_agent as { access?: string } | undefined)?.access === "write");
+  const comPasta = nos.some((n) => tipoDe(n) === "worktree");
   for (const no of nos) {
     const tipo = tipoDe(no);
     if (!tipo) { p.push({ no: no.id, texto: `Nó “${no.id}” precisa de exatamente um tipo.` }); continue; }
     for (const porta of portasDe(no)) {
       const para = destinoDe(no, porta);
       if (para && !ids.has(para)) p.push({ no: no.id, texto: `${no.id} → ${para}: esse nó não existe.` });
+    }
+    if (tipo === "code_agent") {
+      const c = no.code_agent as { profile?: string; prompt?: string; context?: string[] };
+      if (!comPasta) p.push({ no: no.id, texto: `“${no.id}” precisa de um nó Preparar código antes dele.` });
+      if (!NOME_RE.test(c.profile ?? "")) p.push({ no: no.id, texto: `“${no.id}”: nome do perfil em minúsculas, números e hífen.` });
+      if (!c.prompt?.trim()) p.push({ no: no.id, texto: `“${no.id}”: falta a tarefa do agente.` });
+      const fontes = fontesDe(nos, no.id);
+      for (const f of c.context ?? []) if (!fontes.includes(f)) p.push({ no: no.id, texto: `“${no.id}” não tem como receber “${f}”.` });
+    }
+    if (tipo === "push_branch") {
+      if (!edita) p.push({ no: no.id, texto: `“${no.id}”: nenhum Agente de código com acesso de ler e editar; não há o que subir.` });
+      if (!String((no.push_branch as { message?: string }).message ?? "").trim()) p.push({ no: no.id, texto: `“${no.id}”: falta a mensagem do commit.` });
     }
     if (tipo === "if" && (!no.then || !no.else)) p.push({ no: no.id, texto: `“${no.id}”: o Se precisa dos dois ramos (então e senão).` });
     if (tipo === "switch" && !no.default) p.push({ no: no.id, texto: `“${no.id}”: o Escolher precisa do ramo padrão.` });
@@ -234,8 +289,8 @@ export function resumoNo(no: No): string {
     return `@${a.agent} ${a.workflow}@${a.version}`;
   }
   if (tipo === "code_agent" && typeof v === "object" && !Array.isArray(v)) {
-    const c = v as { profile?: string; prompt?: string };
-    return `${c.profile}: ${c.prompt}`;
+    const c = v as { profile?: string; access?: string; prompt?: string };
+    return `${c.profile}${c.access === "write" ? " (edita)" : ""}: ${c.prompt}`;
   }
   if (tipo === "push_branch" && typeof v === "object" && !Array.isArray(v)) return String(v.message ?? "");
   if (tipo === "end" || tipo === "approval") return "";

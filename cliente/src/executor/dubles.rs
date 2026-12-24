@@ -201,8 +201,8 @@ pub fn de_codigo() -> Value {
 
 /// Os dois perfis que `de_codigo` cita.
 pub fn perfis_prontos(loja: &Loja) {
-    loja.salvar_perfil("planner", "opus", "Planeje bem.", Default::default()).unwrap();
-    loja.salvar_perfil("reviewer", "opus", "Revise.", Default::default()).unwrap();
+    loja.salvar_perfil("planner", "opus", "Planeje bem.", Default::default(), None).unwrap();
+    loja.salvar_perfil("reviewer", "opus", "Revise.", Default::default(), None).unwrap();
 }
 
 pub fn tarefa() -> Tarefa {
