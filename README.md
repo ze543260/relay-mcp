@@ -108,7 +108,7 @@ Todos leem `RELAY_URL` e `RELAY_TOKEN`, como o MCP. `RELAY_NOME` diz quem assina
   ```
 
 - **`relay vigia`** imprime uma linha por mensagem nova em qualquer sala.
-- **`relay executor`** roda, na sua máquina e dentro do Docker, os fluxos que você aprovou: `baixar`, `mostrar`, `aprovar` e `servir` (`relay executor --help`). Como funciona: [docs/PLANO-FLUXOS.md](docs/PLANO-FLUXOS.md).
+- **`relay executor`** roda, na sua máquina e dentro do Docker, os fluxos que você aprovou: `baixar`, `mostrar`, `aprovar` e `servir` (`relay executor --help`). Como funciona: [docs/PLANO-FLUXOS.md](docs/PLANO-FLUXOS.md). Para um fluxo planejar, implementar ou revisar código com o seu Claude Code, veja a [seção 14](docs/PLANO-FLUXOS.md#14-agentes-que-leem-e-editam-código-code_agent).
 
 ## Equipe: tarefas, sprints e reuniões (teste)
 

@@ -11,10 +11,12 @@ use relay_fluxos::{validar, Fluxo, PassoRemoto, Saida};
 use serde_json::{json, Map, Value};
 
 use super::agente::Agente;
+use super::codigo::{Leitura, Resposta};
+use super::entrega::Envio;
 use super::loja::Loja;
-use super::maquina::Meios;
+use super::maquina::{Meios, Tarefa};
 use super::pares::Pares;
-use super::sandbox::Sandbox;
+use super::sandbox::{Arvore, Sandbox};
 use super::{recusa, Recusa};
 
 /// Anota o que fez, em ordem. Cada comando é a última palavra dele, e sai com zero se não houver outro código na fila.
@@ -61,6 +63,30 @@ impl Sandbox for SandboxFalso {
     async fn parar(&mut self) {
         self.anotar("para");
     }
+
+    async fn preparar(&self, _url: &str, _git_ref: Option<&str>, pasta: &Path) -> io::Result<Arvore> {
+        Ok(Arvore { base: "b0".into(), commit: "c1".into(), diff: "+linha".into(), leitura: pasta.join("leitura") })
+    }
+
+    async fn atualizar(&self, _pasta: &Path, arvore: &mut Arvore) -> io::Result<()> {
+        self.anotar("atualiza");
+        arvore.diff = "+editado".into();
+        Ok(())
+    }
+
+    async fn entregar(&self, _pasta: &Path, _arvore: &Arvore, _destino: &Path) -> io::Result<bool> {
+        self.anotar("entrega");
+        Ok(true)
+    }
+
+    async fn subir(&self, _pasta: &Path, _arvore: &Arvore, envio: &Envio<'_>) -> Result<String, Recusa> {
+        self.anotar(format!("sobe {}: {}", envio.branch, envio.mensagem));
+        Ok("c2".into())
+    }
+
+    fn container(&self) -> Option<&str> {
+        Some("c0")
+    }
 }
 
 /// Responde sempre as mesmas saídas, com o relatório "tudo certo".
@@ -70,6 +96,15 @@ impl Agente for AgenteFalso {
     async fn perguntar(&self, prompt: &str, _saidas: &BTreeMap<String, Saida>, contexto: &str)
         -> Result<(Map<String, Value>, String), Recusa> {
         Ok((self.0.as_object().unwrap().clone(), format!("tudo certo\n\n{prompt}\n\n{contexto}")))
+    }
+
+    /// Custa US$ 0,50 e devolve, no relatório, tudo o que recebeu. As saídas só vão para quem declarou alguma.
+    async fn ler_codigo(&self, l: &Leitura<'_>) -> Resposta {
+        let partes: String = l.contexto.iter().map(|(nome, texto)| format!(" | {nome}={texto}")).collect();
+        let saidas = if l.saidas.is_empty() { Map::new() } else { self.0.as_object().unwrap().clone() };
+        let onde = l.escrita.as_ref().map(|e| format!(" (em {})", e.container)).unwrap_or_default();
+        let relatorio = format!("{}{onde} | {} | gasto {}{partes}", l.prompt, l.perfil.instrucoes, l.gasto);
+        Resposta { custo: 0.5, resultado: Ok((saidas, relatorio)) }
     }
 }
 
@@ -143,4 +178,33 @@ pub fn sem_clone() -> Value {
     doc["nodes"].as_array_mut().unwrap().remove(0);
     doc["params"].as_object_mut().unwrap().remove("repo");
     doc
+}
+
+/// Planeja a tarefa e revisa o PR, só lendo.
+pub fn de_codigo() -> Value {
+    json!({
+        "name": "revisar-codigo", "version": 1, "environment": { "image": "alpine:3" },
+        "params": { "repo": { "type": "choice", "from": "approved_repos" }, "pr": { "type": "integer", "min": 1 } },
+        "nodes": [
+            { "id": "pasta", "worktree": "{repo}", "ref": "pull/{pr}/head", "next": "testes" },
+            { "id": "testes", "run": ["true"], "outputs": { "exit_code": "integer" }, "next": "plano" },
+            { "id": "plano", "code_agent": { "profile": "planner", "access": "read", "prompt": "Planeje.", "context": ["task"] },
+              "next": "revisao" },
+            { "id": "revisao", "outputs": { "verdict": { "type": "choice", "from": ["ok", "fix"] } }, "retry": { "times": 1 },
+              "code_agent": { "profile": "reviewer", "access": "read", "prompt": "Revise o PR {pr}.",
+                              "context": ["diff", "plano", "testes"] },
+              "next": "fim" },
+            { "id": "fim", "end": true },
+        ],
+    })
+}
+
+/// Os dois perfis que `de_codigo` cita.
+pub fn perfis_prontos(loja: &Loja) {
+    loja.salvar_perfil("planner", "opus", "Planeje bem.", Default::default(), None).unwrap();
+    loja.salvar_perfil("reviewer", "opus", "Revise.", Default::default(), None).unwrap();
+}
+
+pub fn tarefa() -> Tarefa {
+    Tarefa { id: 9, titulo: "Trocar o rodapé".into(), descricao: Some("O link está quebrado.".into()) }
 }

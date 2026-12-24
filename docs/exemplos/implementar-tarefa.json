@@ -1,0 +1,21 @@
+{
+  "name": "implementar-tarefa",
+  "version": 1,
+  "description": "Planeja, implementa, revisa, testa e sobe a branch de uma tarefa do quadro.",
+  "params": {"repo": {"type": "choice", "from": "approved_repos"}},
+  "environment": {"image": "maven:3.9-eclipse-temurin-21"},
+  "limits": {"max_steps": 60, "timeout": "4h"},
+  "nodes": [
+    {"id": "workspace", "worktree": "{repo}", "next": "plan"},
+    {"id": "plan", "label": "Planejar", "code_agent": {"profile": "planner", "access": "read", "prompt": "Planeje a tarefa. Liste critérios de aceite, passos e testes.", "context": ["task"]}, "timeout": "30m", "next": "rounds"},
+    {"id": "rounds", "repeat_until": {"until": "review_arch.verdict == \"ok\" and review_func.verdict == \"ok\" and tests.exit_code == 0", "max": 5}, "body": "implement", "after": "publish"},
+    {"id": "implement", "label": "Implementar", "code_agent": {"profile": "implementer", "access": "write", "prompt": "Implemente o plano. Se houver revisão ou teste com falha no contexto, corrija.", "context": ["task", "plan", "review_arch", "review_func", "tests"]}, "timeout": "30m", "next": "review_arch"},
+    {"id": "review_arch", "label": "Revisar arquitetura", "code_agent": {"profile": "reviewer-architecture", "access": "read", "prompt": "Revise o diff contra o vault de arquitetura.", "context": ["task", "plan", "diff"]}, "timeout": "30m", "next": "review_func", "outputs": {"verdict": {"type": "choice", "from": ["ok", "fix"]}}},
+    {"id": "review_func", "label": "Revisar funcionalidade", "code_agent": {"profile": "reviewer-functional", "access": "read", "prompt": "Confira cada critério de aceite no diff.", "context": ["task", "plan", "diff"]}, "timeout": "30m", "next": "both_ok", "outputs": {"verdict": {"type": "choice", "from": ["ok", "fix"]}}},
+    {"id": "both_ok", "if": "review_arch.verdict == \"ok\" and review_func.verdict == \"ok\"", "then": "tests", "else": "again"},
+    {"id": "tests", "run": ["mvn", "-o", "-q", "test"], "outputs": {"exit_code": "integer"}, "timeout": "30m"},
+    {"id": "again", "run": ["true"]},
+    {"id": "publish", "push_branch": {"message": "{task_title}"}, "next": "done"},
+    {"id": "done", "end": true}
+  ]
+}

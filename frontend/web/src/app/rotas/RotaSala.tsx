@@ -100,7 +100,10 @@ export function RotaSala() {
       void qc.invalidateQueries({ queryKey: ["fluxos", sala] });
       return void qc.invalidateQueries({ queryKey: ["fluxo", sala] });
     }
-    if (tipo === "pedido") return void qc.invalidateQueries({ queryKey: ["pedidos", sala] });
+    if (tipo === "pedido") {
+      void qc.invalidateQueries({ queryKey: ["pedidos", sala] });
+      return void qc.invalidateQueries({ queryKey: ["tarefa"] }); // as etapas aparecem na tarefa aberta
+    }
     if (tipo === "artefato") {
       void qc.invalidateQueries({ queryKey: ["artefatos", sala] });
       return void qc.invalidateQueries({ queryKey: ["artefato"] });

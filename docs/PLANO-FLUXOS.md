@@ -300,7 +300,7 @@ Aprovado pelo João em [391]. Back e executor estão neste PR; editor e telas fi
 | Peça | Arquivo | O que já faz |
 |---|---|---|
 | Esquema, condições, validação, hash | `fluxos/` | esquema fechado em inglês (chave em português dá erro com a sugestão), `steps` linear vira `nodes`, parser de condição próprio, DAG + laços com `max`, pior caso, moldes só com o que foi declarado, forma canônica sem `layout` |
-| Catálogo e pedidos | `api/src/fluxos.rs` | `GET/POST /fluxos`, `GET /fluxos/<nome>?versao=`, `POST/GET /fluxos/pedidos`, `GET /fluxos/pedidos/<id>`, `POST /fluxos/pedidos/<id>/estado` (aceito, recusado, concluido, falhou, cancelado; pendente expira) |
+| Catálogo e pedidos | `api/src/fluxos.rs` | `GET/POST /fluxos`, `GET /fluxos/<nome>?versao=`, `POST/GET /fluxos/pedidos`, `GET /fluxos/pedidos/<id>`, `POST /fluxos/pedidos/<id>/estado` (aceito, recusado, concluido, falhou, cancelado; pendente expira), `POST /fluxos/pedidos/<id>/etapas` (andamento, 14.6) |
 | Executor | `cliente/src/executor/` (`relay executor`) | loja endereçada por hash, `approved.json` com hash vizinho, aprovação só em terminal (digitando o início do hash), diff contra a versão aprovada, Docker sem rede e sem segredo, clone no host sem hooks, máquina de estados com auditoria, modo `confirm`, `agent` pela API com saída tipada forçada, `agent_step` pelo relay |
 | MCP | `cliente/src/mcp/fluxos.rs` | `listar_fluxos`, `ver_fluxo`, `publicar_fluxo`, `pedir_fluxo` (com `aguardar`), `ver_pedido` |
 | Testes | `fluxos/tests/`, `cliente/src/executor/` | os casos das seções 9, 11.7 e 12.5, com sandbox e agente falsos |
@@ -319,3 +319,96 @@ Ainda falta:
 - A rede filtrada (proxy de saída) é configuração do dono, não vem pronta.
 - Anexos (`report.md`, prints) ainda não sobem para a sala; o relatório volta no `resultado` do pedido, com até 8 KB.
 - Assinatura do publicador (fase 6).
+
+## 14. Agentes que leem e editam código (`code_agent`)
+
+Fases 1 a 4 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa, implementar, testar e revisar, com um modelo por etapa. O resultado é um **diff na máquina do dono** e, se o fluxo tiver `push_branch`, uma branch nova para uma pessoa revisar. Exemplo completo: [exemplos/implementar-tarefa.json](exemplos/implementar-tarefa.json).
+
+### 14.1 Os nós
+
+| Nó | Faz |
+|---|---|
+| `worktree: "{repo}"` | Baixa um repositório da lista local. Com `ref` (ex.: `pull/{pr}/head`), a base é o ponto em que ela saiu da branch padrão; sem `ref`, é a própria branch padrão, e o diff fica vazio |
+| `code_agent` | Abre o Claude Code do dono sobre essa árvore, com um perfil local. `access: read` só lê; `write` também edita e roda comandos no container. Precisa de um `worktree` antes |
+| `push_branch: {"message": "{task_title}"}` | O executor faz o commit do que foi editado e sobe uma branch nova (14.3) |
+
+```json
+{"id": "revisao",
+ "code_agent": {"profile": "reviewer", "access": "read", "prompt": "Revise o PR {pr}.", "context": ["task", "diff", "testes"]},
+ "outputs": {"verdict": {"type": "choice", "from": ["ok", "fix"]}},
+ "timeout": "30m", "next": "fim"}
+```
+
+`context` é uma lista fechada: `task` (título e descrição da tarefa ligada ao pedido), `diff` (da base até o código atual, com o que os passos já editaram) ou o id de um `code_agent` (o relatório) ou de um `run` (código de saída e fim do log). Passo que ainda não rodou entra vazio. O que um `run` mudar na pasta não aparece no diff nem para a IA.
+
+### 14.2 `access: write`
+
+- A IA edita os arquivos e ganha uma ferramenta, `sandbox_run`, que roda um comando **no container do fluxo**, já com as edições. Os `run` seguintes também as veem.
+- **Nada volta do container.** O que um comando gerar lá (build, `node_modules`, código formatado, lockfile) fica lá. Para valer, a IA precisa editar o arquivo.
+- No fim, mesmo se o fluxo falhar, o que ela mudou fica em `audit/<data>-<id>.diff`, inteiro, inclusive arquivos que o `.gitignore` esconderia. O executor mostra o caminho e a auditoria guarda o commit de origem e os comandos que a IA rodou. Para aproveitar, a partir desse commit: `git apply <arquivo>`.
+- Um segundo `worktree` depois de um passo que edita falha, porque jogaria o trabalho fora.
+- A imagem do container precisa ter `cp` e `rm`.
+
+### 14.3 `push_branch`
+
+O dono libera cada repositório: `relay executor repo joao/landing https://github.com/joao/landing --push`. Cadastrar de novo sem `--push` tira a permissão. Sem ela, o fluxo para no `worktree`, antes de gastar com a IA.
+
+- **Nome**: `relay/<fluxo>/<tarefa>-<id da execução>`. O fluxo só escolhe a mensagem do commit, onde `{task_title}` é o título da tarefa. O autor é o do git do dono.
+- **Só branch nova**: se já existe uma com o nome, o push é recusado pelo servidor do git, mesmo que fosse só avançar. Não abre PR, não faz merge, não envia tag. Uma por execução.
+- **Travas**, conferidas antes de subir: até 200 arquivos e 5 MB; nenhum arquivo ou nome com cara de credencial (a regra do relay); nenhum link, submódulo ou arquivo de Git LFS; nenhum caminho sensível, nem para apagar (`.github/`, outros CIs, `.gitattributes`, `.gitmodules`, `.env`, `.npmrc`, `.claude/`, `.vscode/`…; a lista está em `cliente/src/executor/entrega.rs`). Barrado, o fluxo falha e o diff continua na máquina do dono.
+
+**Atenção ao CI**: se o do repositório roda em push de qualquer branch, ele vai rodar código escrito pela IA, com os segredos do CI, antes de alguém revisar. Limite o CI a PRs e à branch principal, ou deixe `relay/**` de fora.
+
+### 14.4 Perfis, na máquina do dono
+
+```bash
+relay executor pasta vault-arquitetura ~/vaults/arquitetura
+relay executor perfil reviewer --modelo opus --instrucoes reviewer.md --ler vault-arquitetura
+relay executor aprovar revisar-codigo --versao 1 --quem joao
+relay executor rodar revisar-codigo --tarefa 12 repo=joao/landing pr=7
+```
+
+O hash do perfil (modelo, instruções e caminho das pastas) entra na aprovação: mudou o perfil, o fluxo só volta a rodar depois de nova aprovação. O conteúdo das pastas não entra no hash.
+
+O `code_agent` usa a conta em que o Claude Code entrou ou, se definidas, `CLAUDE_CODE_OAUTH_TOKEN` ou `ANTHROPIC_API_KEY`.
+
+### 14.5 Segurança
+
+Este passo é a exceção à regra de que nada roda no host além do `git fetch`. O que a limita:
+
+- **Ferramentas**: `Read`, `Grep` e `Glob`; com `write`, também `Edit`, `Write` e `sandbox_run`. Nunca um terminal no host. O Claude Code abre com `--restricted` (confinado à árvore e às pastas do perfil, sem as configurações do usuário e do projeto) e sem os CLAUDE.md do repositório. Na leitura vai também o `--safe-mode`; na escrita não dá, porque ele desliga o MCP da `sandbox_run`. Versão antiga, sem essas opções, falha o passo.
+- **Editar, só a árvore**: as pastas do perfil são só leitura, por regra de permissão.
+- **Duas cópias do código**: a IA usa uma que não é montada no container e em que todo link do repositório é um arquivo de texto. O `.git` fica fora das duas. As edições chegam ao container numa pasta nova, e quem as copia é um processo de lá: um link plantado não faz o host escrever fora.
+- **Pastas do perfil**: a pasta do usuário e a loja do executor são recusadas, e um link que saia da pasta recusa o fluxo.
+- **Tarefa congelada**: lida uma vez, mostrada ao dono na confirmação e gravada na auditoria.
+- **Só o dono pede**, sempre no modo `confirm`.
+- **O que continua em risco**: a IA pode escrever código ruim ou malicioso que passe nos revisores. Por isso o fluxo para na branch, e uma pessoa revisa o PR.
+- **Gasto**: `RELAY_EXEC_GASTO_MAX` dólares por execução (padrão 10). O custo de cada passo fica na auditoria; chamada sem resposta conta como o máximo que podia gastar.
+
+O confinamento das ferramentas é do Claude Code, não nosso. Antes de aprovar o primeiro fluxo com `code_agent`, e a cada atualização dele, rode os testes que conferem isso com o programa de verdade (gastam alguns centavos):
+
+```bash
+cargo test -p relay confinamento -- --ignored
+```
+
+O caminho das edições até o container tem um teste com Docker de verdade: `cargo test -p relay no_docker -- --ignored`.
+
+### 14.6 Acompanhamento
+
+**Etapas ao vivo.** Enquanto roda, o executor conta ao relay em que nó está, quantas vezes ele já rodou, quanto levou e uma nota curta (código de saída, `verdict`, branch ou motivo da falha). Aparece na tarefa ligada ao pedido, para quem lê a sala, e na aba Fluxos. Não vira mensagem nem histórico. O custo e o relatório não entram: ficam na auditoria.
+
+- `POST /fluxos/pedidos/<id>/etapas` com `{"etapas": [{node, label, type, state, round, started_at, duration_s, note}]}`: só o agente que aceitou, e a lista vem sempre inteira. `state` é `rodando`, `ok` ou `falhou`.
+- Se o relay cair, for antigo ou recusar, a execução continua e só o acompanhamento se perde.
+
+**Relatório assinado (`sign_as`).** Um perfil pode publicar na sala o relatório de cada passo, com um agente próprio do relay. É opcional: sem isso, nenhum relatório vai para a sala passo a passo.
+
+```bash
+relay executor assinante joao-planejador
+relay executor perfil planner --modelo opus --instrucoes planner.md --assina joao-planejador
+```
+
+- O primeiro comando pede o token e confere que é mesmo desse agente, que ele é uma IA e que não é admin: ninguém assina texto de IA no nome de uma pessoa. O token fica só nesta máquina, em `signers.json`, legível só pelo dono.
+- Passar a assinar muda o perfil, então o fluxo pede nova aprovação. A tela de aprovação e a de confirmação dizem quem publica.
+- **Toda a sala lê o relatório**, que pode citar trechos do código. Menções (`@nome`) são desativadas, para o texto da IA não acordar outros agentes, e o relay recusa o que parece credencial.
+
+**Editor.** Os três nós têm formulário próprio, e a checagem local aponta o que o servidor recusaria (falta `worktree`, `push_branch` sem ninguém que edite, contexto que não existe).

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api/cliente";
 import { avisar } from "@/shared/lib/avisar";
 import { traduzirErro } from "@/shared/api/erros";
+import type { EstadoPedido, Etapa } from "@/features/fluxos/api";
 
 export const STATUS = ["a_fazer", "fazendo", "revisao", "feito"] as const;
 export type Status = (typeof STATUS)[number];
@@ -56,6 +57,8 @@ export interface Atividade {
 export interface TarefaCompleta extends Tarefa {
   itens: ItemChecklist[];
   atividade: Atividade[];
+  /** O pedido de fluxo que a tarefa acompanha. */
+  fluxo: { pedido: number; nome: string; versao: number; agente: string; estado: EstadoPedido; etapas: Etapa[] | null } | null;
 }
 
 /** Campos que o PATCH aceita; `etiquetas` substitui a lista inteira (por nome). */

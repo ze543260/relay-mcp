@@ -178,3 +178,94 @@ fn parametros_do_pedido() {
         assert!(validar_parametros(&f, &ruim, Some(&repos)).is_err(), "{ruim}");
     }
 }
+
+/// Planeja a tarefa e revisa o PR, só lendo.
+fn de_codigo() -> Value {
+    let veredito = json!({ "verdict": { "type": "choice", "from": ["ok", "fix"] } });
+    json!({
+        "name": "revisar-codigo", "version": 1, "environment": { "image": "alpine:3" },
+        "params": { "repo": { "type": "choice", "from": "approved_repos" }, "pr": { "type": "integer", "min": 1 } },
+        "nodes": [
+            { "id": "pasta", "worktree": "{repo}", "ref": "pull/{pr}/head", "next": "testes" },
+            { "id": "testes", "run": ["true"], "outputs": { "exit_code": "integer" }, "next": "plano" },
+            { "id": "plano", "code_agent": { "profile": "planner", "access": "read", "prompt": "Planeje.", "context": ["task"] },
+              "next": "revisao" },
+            { "id": "revisao", "outputs": veredito, "retry": { "times": 1 }, "timeout": "30m", "next": "fim", "code_agent": {
+                "profile": "reviewer", "access": "read", "prompt": "Revise o PR {pr}.", "context": ["diff", "plano", "testes"] } },
+            { "id": "fim", "end": true },
+        ],
+    })
+}
+
+/// O fluxo de código com um campo do `code_agent` do nó `revisao` trocado.
+fn com_agente(campo: &str, valor: Value) -> Value {
+    let mut doc = de_codigo();
+    doc["nodes"][3]["code_agent"] = trocar(doc["nodes"][3]["code_agent"].take(), campo, valor);
+    doc
+}
+
+#[test]
+fn agente_de_codigo_usa_o_perfil_do_dono() {
+    let f = aceita(de_codigo());
+    assert_eq!((f.perfis().into_iter().collect::<Vec<_>>(), f.le_a_tarefa(), f.pior_caso), (vec!["planner", "reviewer"], true, 6));
+    assert!(!aceita(fluxo()).le_a_tarefa() && aceita(fluxo()).perfis().is_empty());
+    for acesso in [json!("admin"), json!(true), Value::Null] {
+        recusa(com_agente("access", acesso), "acesso_invalido");
+    }
+    assert!(!f.escreve() && aceita(com_agente("access", json!("write"))).escreve());
+    recusa(com_agente("model", json!("opus")), "chave_desconhecida"); // o modelo é do dono, não do fluxo
+    recusa(com_agente("profile", json!("../x")), "perfil_invalido");
+    recusa(com_agente("prompt", json!("Revise {segredo}.")), "molde_inexistente");
+    recusa(com_agente("prompt", Value::Null), "texto_invalido");
+}
+
+#[test]
+fn contexto_do_agente_de_codigo_e_uma_lista_fechada() {
+    aceita(com_agente("context", Value::Null));
+    for ruim in [json!(["nada"]), json!(["pasta"]), json!(["diff", "diff"]), json!([1]), json!("diff")] {
+        recusa(com_agente("context", ruim), "contexto_invalido");
+    }
+    // Um nó chamado `diff` só atrapalha quem cita `diff` no contexto.
+    let mut ambiguo = com_agente("context", json!(["diff"]));
+    ambiguo["nodes"][1]["id"] = json!("diff");
+    ambiguo["nodes"][0]["next"] = json!("diff");
+    recusa(ambiguo.clone(), "contexto_invalido");
+    ambiguo["nodes"][3]["code_agent"]["context"] = json!([]);
+    aceita(ambiguo);
+    let mut sem_pasta = de_codigo();
+    sem_pasta["nodes"][0] = json!({ "id": "pasta", "clone": "{repo}", "next": "testes" });
+    recusa(sem_pasta, "worktree_faltando");
+}
+
+#[test]
+fn so_sobe_branch_quem_edita() {
+    let com_push = |acesso: &str, no: Value| {
+        let mut doc = com_agente("access", json!(acesso));
+        doc["nodes"][2]["code_agent"]["context"] = json!([]);
+        doc["nodes"][3]["next"] = json!("sobe");
+        doc["nodes"].as_array_mut().unwrap().push(trocar(trocar(no, "id", json!("sobe")), "next", json!("fim")));
+        doc
+    };
+    let push = |mensagem: &str| json!({ "push_branch": { "message": mensagem } });
+    let f = aceita(com_push("write", push("{task_title} (PR {pr})")));
+    assert!(f.sobe_branch() && f.le_a_tarefa(), "o título vem da tarefa");
+    assert!(!aceita(com_push("write", push("Ajuste"))).le_a_tarefa());
+    recusa(com_push("read", push("Ajuste")), "nada_para_subir");
+    recusa(com_push("write", push("{branch}")), "molde_inexistente");
+    // A branch, a força e o resto não são do fluxo.
+    recusa(com_push("write", json!({ "push_branch": { "message": "a", "branch": "main" } })), "chave_desconhecida");
+    recusa(com_push("write", json!({ "push_branch": "a" })), "formato_invalido");
+    // Fora da mensagem do commit, o título da tarefa não existe: não vira argumento de comando.
+    recusa(com_no("install", "run", json!(["echo", "{task_title}"])), "molde_inexistente");
+    let mut reservado = com_push("write", push("a"));
+    reservado["params"]["task_title"] = json!({ "type": "boolean" });
+    recusa(reservado, "params_invalidos");
+}
+
+#[test]
+fn exemplo_da_documentacao_e_valido() {
+    let f = aceita(relay_fluxos::ler_fluxo(include_str!("../../docs/exemplos/implementar-tarefa.json")).unwrap());
+    let perfis: Vec<&str> = f.perfis().into_iter().collect();
+    assert_eq!(perfis, ["implementer", "planner", "reviewer-architecture", "reviewer-functional"]);
+    assert!(f.escreve() && f.sobe_branch() && f.le_a_tarefa());
+}

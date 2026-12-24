@@ -414,6 +414,7 @@ export const textos = {
     todasEtiquetas: "Todas as etiquetas",
     limparFiltros: "Limpar filtros",
     painel: {
+      andamento: "Fluxo",
       titulo: "Título da tarefa",
       status: "Status",
       prioridade: "Prioridade",
@@ -669,6 +670,10 @@ export const textos = {
     deParaQuando: (de: string, para: string, quando: Date) =>
       `${de} → ${para} · ${quando.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}`,
     estados: { pendente: "Pendente", aceito: "Rodando", recusado: "Recusado", concluido: "Concluído", falhou: "Falhou", cancelado: "Cancelado", expirado: "Expirou" },
+    situacoes: { rodando: "Rodando", ok: "Passou", falhou: "Falhou", interrompida: "Interrompida" },
+    semEtapas: "Nenhuma etapa ainda.",
+    vez: (n: number) => `${n}ª vez`,
+    duracao: (s: number) => s < 60 ? `${s.toLocaleString("pt-BR")} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`,
     cancelar: (id: number) => `Cancelar o pedido #${id}`,
     verDetalhes: "Ver parâmetros e resultado",
     esconderDetalhes: "Esconder detalhes",
@@ -725,7 +730,13 @@ export const textos = {
     jsonNo: "JSON do nó",
     jsonMesmoId: "Mantenha o mesmo id (troque no campo Id).",
     jsonObjeto: "O fluxo deve ser um objeto JSON.",
+    acessos: { read: "Só ler", write: "Ler e editar" },
+    acessoDica: "Quem edita também roda comandos, só dentro do container.",
+    pushDica: "Sobe uma branch nova, com nome dado pelo executor, se o dono liberou o repositório. {task_title} é o título da tarefa.",
+    fontes: { task: "Tarefa", diff: "Diff" } as Record<string, string>,
     campos: {
+      perfil: "Perfil (na máquina de quem executa)", acesso: "Acesso", contexto: "O que ele recebe", veredito: "Opções de verdict (uma por linha)",
+      tempoNo: "Tempo máximo do nó (ex.: 30m)", mensagem: "Mensagem do commit",
       repo: "Repositório", ref: "Ref (branch, pull/N/head)", args: "Comando (um argumento por linha)", exitCode: "Expor exit_code",
       porta: "Porta", prompt: "Tarefa do agente", condicao: "Condição (ex.: install.exit_code == 0)", max: "Máximo de voltas",
       item: "Nome do item", lista: "Lista (params.<nome>)", saida: "Saída (no.saida, tipo choice)", opcoes: "Opções (uma por linha)",
