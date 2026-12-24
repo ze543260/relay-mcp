@@ -2,7 +2,7 @@
 //! configurou). Tudo o que roda lá dentro é tratado como hostil.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use std::{fs, io};
@@ -15,6 +15,8 @@ use crate::relay::env;
 
 /// Quanto da saída de um comando se guarda, em caracteres.
 pub const SAIDA_MAX: usize = 8_000;
+/// Quanto do diff vai para o `code_agent`, em bytes.
+const DIFF_MAX: u64 = 300_000;
 /// Subir o container inclui baixar a imagem.
 const PRAZO_SUBIR: Duration = Duration::from_secs(300);
 const PRAZO_CURTO: Duration = Duration::from_secs(60);
@@ -34,6 +36,20 @@ pub trait Sandbox {
     /// Deixa um comando rodando (servidor).
     async fn fundo(&mut self, args: &[String]) -> io::Result<()>;
     async fn parar(&mut self);
+    /// Baixa o repositório para o `worktree` (no host: não depende do container).
+    async fn preparar(&self, url: &str, git_ref: Option<&str>, pasta: &Path) -> io::Result<Arvore>;
+}
+
+/// O que o `worktree` deixa pronto.
+#[derive(Debug, Clone)]
+pub struct Arvore {
+    /// Onde a `ref` saiu da branch padrão.
+    pub base: String,
+    pub commit: String,
+    /// Da base até o commit.
+    pub diff: String,
+    /// Cópia que só o `code_agent` lê.
+    pub leitura: PathBuf,
 }
 
 pub struct Docker {
@@ -103,6 +119,10 @@ impl Sandbox for Docker {
             self.container = None;
         }
     }
+
+    async fn preparar(&self, url: &str, git_ref: Option<&str>, pasta: &Path) -> io::Result<Arvore> {
+        preparar_arvore(url, git_ref, pasta, "never").await
+    }
 }
 
 impl Drop for Docker {
@@ -145,21 +165,80 @@ async fn usuario_do_container(_: &Path) -> io::Result<Vec<String>> {
 pub async fn clonar(url: &str, git_ref: Option<&str>, oficina: &Path, destino: &Path) -> io::Result<()> {
     apagar(oficina)?;
     fs::create_dir(oficina)?;
-    let sem_hooks = format!("core.hooksPath={}", if cfg!(windows) { "nul" } else { "/dev/null" });
-    let fixos = ["-c", &sem_hooks, "-c", "protocol.file.allow=never", "-c", "advice.detachedHead=false"];
     let passos: [&[&str]; 3] = [
         &["init", "-q"],
         &["fetch", "-q", "--depth", "1", "--", url, git_ref.unwrap_or("HEAD")],
         &["checkout", "-q", "FETCH_HEAD"],
     ];
     for passo in passos {
-        let r = processo("git", &[&fixos, passo].concat(), Some(oficina), PRAZO_GIT).await?;
-        if r.codigo != 0 {
-            return Err(io::Error::other(format!("git falhou: {}", comeco(r.stderr.trim(), 300))));
-        }
+        git(passo, oficina, "never").await?;
     }
     apagar(destino)?;
     fs::rename(oficina, destino)
+}
+
+/// Git no host, sem hooks. `arquivo`: se `file://` vale (só nos testes). Devolve o que ele escreveu.
+async fn git(args: &[&str], pasta: &Path, arquivo: &str) -> io::Result<String> {
+    let sem_hooks = format!("core.hooksPath={}", if cfg!(windows) { "nul" } else { "/dev/null" });
+    let protocolo = format!("protocol.file.allow={arquivo}");
+    let fixos = ["-c", &sem_hooks, "-c", &protocolo, "-c", "advice.detachedHead=false"];
+    let r = processo("git", &[&fixos, args].concat(), Some(pasta), PRAZO_GIT).await?;
+    if r.codigo != 0 {
+        return Err(io::Error::other(format!("git falhou: {}", comeco(r.stderr.trim(), 300))));
+    }
+    Ok(r.stdout)
+}
+
+/// Baixa a branch padrão e a `ref` com histórico, e deixa duas cópias do commit em `pasta`:
+/// - `work/src`, que o container monta, sem `.git`;
+/// - `leitura`, que o container não alcança e onde todo link do repositório vira um arquivo de texto: por ela não se chega a
+///   nenhum outro arquivo da máquina.
+///
+/// O `.git` fica em `repo`, fora das duas.
+async fn preparar_arvore(url: &str, git_ref: Option<&str>, pasta: &Path, arquivo: &str) -> io::Result<Arvore> {
+    let (repo, oficina) = (pasta.join("repo"), pasta.join("clone"));
+    apagar(&repo)?;
+    fs::create_dir(&repo)?;
+    git(&["init", "-q"], &repo, arquivo).await?;
+    let da_ref = format!("+{}:refs/relay/commit", git_ref.unwrap_or("HEAD"));
+    let baixa = ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, "+HEAD:refs/relay/base", &da_ref];
+    git(&baixa, &repo, arquivo).await?;
+    let commit = git(&["rev-parse", "refs/relay/commit^{commit}"], &repo, arquivo).await?.trim().to_owned();
+    let base = git(&["merge-base", "refs/relay/base", &commit], &repo, arquivo)
+        .await
+        .map_err(|_| io::Error::other("a ref não tem histórico em comum com a branch padrão"))?
+        .trim()
+        .to_owned();
+    let no_disco = repo.join("diff");
+    let saida = format!("--output={}", no_disco.display());
+    git(&["diff", "--no-ext-diff", "--no-textconv", "--no-color", &saida, &base, &commit], &repo, arquivo).await?;
+
+    let leitura = pasta.join("leitura");
+    for (links, destino) in [("true", pasta.join("work/src")), ("false", leitura.clone())] {
+        apagar(&oficina)?;
+        fs::create_dir(&oficina)?;
+        // Sem o índice da cópia anterior, o git escreve todos os arquivos de novo.
+        if let Err(e) = fs::remove_file(repo.join(".git/index")) && e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+        let (em, links) = (format!("--work-tree={}", oficina.display()), format!("core.symlinks={links}"));
+        git(&["--git-dir=.git", &em, "-c", &links, "checkout", "-q", "-f", "--detach", &commit], &repo, arquivo).await?;
+        apagar(&destino)?;
+        fs::rename(&oficina, &destino)?;
+    }
+    Ok(Arvore { base, commit, diff: cortar_diff(&no_disco)?, leitura })
+}
+
+/// Quem lê um diff cortado precisa saber que ele foi cortado.
+fn cortar_diff(arquivo: &Path) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let total = fs::metadata(arquivo)?.len();
+    io::Read::read_to_end(&mut io::Read::take(fs::File::open(arquivo)?, DIFF_MAX), &mut bytes)?;
+    let mut diff = String::from_utf8_lossy(&bytes).into_owned();
+    if total > DIFF_MAX {
+        diff += &format!("\n[DIFF CORTADO: {DIFF_MAX} de {total} bytes. O resto não foi mostrado; leia os arquivos.]");
+    }
+    Ok(diff)
 }
 
 fn apagar(pasta: &Path) -> io::Result<()> {
@@ -177,7 +256,7 @@ struct Saida {
     stderr: String,
 }
 
-fn ambiente_limpo() -> impl Iterator<Item = (&'static str, OsString)> {
+pub fn ambiente_limpo() -> impl Iterator<Item = (&'static str, OsString)> {
     AMBIENTE.iter().filter_map(|nome| Some((*nome, std::env::var_os(nome)?)))
 }
 
@@ -283,5 +362,54 @@ mod testes {
             assert!(e.to_string().starts_with("git falhou: ") && e.to_string().contains("'file'"), "{e}");
         }
         assert!(!destino.exists());
+    }
+
+    /// Repositório com uma branch que mexe em `a.txt`, traz um link para fora e um hook, enquanto a principal anda.
+    async fn repositorio(pasta: &Path) -> String {
+        let script = "git init -q -b main . && git config user.email t@t && git config user.name t && git config commit.gpgsign false
+            echo um > a.txt && git add . && git commit -qm base && git checkout -qb pr
+            echo dois > a.txt && ln -s ../../segredo link && ln -s /etc pasta && git add . && git commit -qm pr
+            git checkout -q main && echo novo > b.txt && git add . && git commit -qm main";
+        let r = processo("sh", &sh(script), Some(pasta), PRAZO_CURTO).await.unwrap();
+        assert_eq!(r.codigo, 0, "{}", r.stderr);
+        format!("file://{}", pasta.display())
+    }
+
+    #[tokio::test]
+    async fn arvore_com_a_base_e_sem_links() {
+        let (origem, pasta) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (url, p) = (repositorio(origem.path()).await, pasta.path());
+        fs::create_dir_all(p.join("work/src/velho")).unwrap();
+        for _ in 0..2 {
+            let a = preparar_arvore(&url, Some("pr"), p, "always").await.unwrap();
+            assert!(a.commit.len() == 40 && a.base != a.commit);
+            // Só o que a branch mudou: o `b.txt` da principal não aparece como apagado.
+            assert!(a.diff.contains("-um\n+dois") && !a.diff.contains("b.txt"), "{}", a.diff);
+            for copia in [&a.leitura, &p.join("work/src")] {
+                assert_eq!(fs::read_to_string(copia.join("a.txt")).unwrap(), "dois\n");
+                assert!(!copia.join(".git").exists() && !copia.join("velho").exists());
+            }
+            // O link do repositório vira texto na cópia que a IA lê, e continua link na do container.
+            for (nome, alvo) in [("link", "../../segredo"), ("pasta", "/etc")] {
+                assert!(fs::symlink_metadata(a.leitura.join(nome)).unwrap().is_file());
+                assert_eq!(fs::read_to_string(a.leitura.join(nome)).unwrap(), alvo);
+                assert!(p.join("work/src").join(nome).is_symlink());
+            }
+            assert!(!a.leitura.starts_with(p.join("work")), "o container não alcança");
+        }
+        let a = preparar_arvore(&url, None, p, "always").await.unwrap();
+        assert_eq!((a.diff.as_str(), &a.base), ("", &a.commit));
+        assert!(preparar_arvore(&url, Some("nao-existe"), p, "always").await.is_err());
+        assert!(preparar_arvore(&url, None, p, "never").await.unwrap_err().to_string().contains("'file'"));
+    }
+
+    #[test]
+    fn diff_cortado_avisa() {
+        let pasta = tempfile::tempdir().unwrap();
+        let arquivo = pasta.path().join("diff");
+        fs::write(&arquivo, "x".repeat(DIFF_MAX as usize + 1)).unwrap();
+        assert!(cortar_diff(&arquivo).unwrap().ends_with("leia os arquivos.]"));
+        fs::write(&arquivo, "x").unwrap();
+        assert_eq!(cortar_diff(&arquivo).unwrap(), "x");
     }
 }

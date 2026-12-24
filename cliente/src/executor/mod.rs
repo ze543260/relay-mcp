@@ -4,15 +4,19 @@
 //! pelo hash. O código do fluxo roda num container sem segredo; a chave do modelo fica aqui fora.
 
 mod agente;
+mod codigo;
 #[cfg(test)]
 mod dubles;
 mod loja;
 mod maquina;
 mod pares;
 mod pedidos;
+mod perfis;
 mod sandbox;
 
+use std::collections::BTreeSet;
 use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 use std::{fmt, fs};
@@ -25,6 +29,7 @@ use agente::Claude;
 use loja::{bonito, sha256, Loja, Modo};
 use maquina::{executar, Meios, Ordem};
 use pares::PeloRelay;
+use perfis::Perfis;
 use sandbox::Docker;
 
 /// Quanto do relatório dos agentes se guarda, em caracteres.
@@ -37,7 +42,10 @@ Ambiente:
   RELAY_EXEC_DIR      loja local (padrão ~/.relay/workflows)
   RELAY_EXEC_REDE     rede Docker com saída filtrada; sem ela, fluxo que pede rede não roda
   RELAY_EXEC_MODELO   modelo do passo `agent` (padrão claude-sonnet-5-5)
-  ANTHROPIC_API_KEY   só para o passo `agent`; nunca entra no container";
+  RELAY_EXEC_CLAUDE   programa do Claude Code, para o passo `code_agent` (padrão claude)
+  RELAY_EXEC_GASTO_MAX  dólares por execução nos passos `code_agent` (padrão 10)
+  ANTHROPIC_API_KEY   para o passo `agent`; se definida, o `code_agent` também a usa em vez da conta
+                      em que o Claude Code entrou. Nunca entra no container";
 
 #[derive(clap::Subcommand)]
 #[command(after_help = AMBIENTE)]
@@ -77,9 +85,28 @@ pub enum Comando {
         /// https://…
         url: String,
     },
+    /// Cria ou troca um perfil do passo `code_agent`; os fluxos que o usam pedem nova aprovação
+    Perfil {
+        /// Como os fluxos o citam (ex.: reviewer)
+        nome: String,
+        /// Modelo do Claude Code (ex.: opus, sonnet)
+        #[arg(long)]
+        modelo: String,
+        /// Arquivo com as instruções; é copiado para a loja
+        #[arg(long)]
+        instrucoes: PathBuf,
+        /// Pastas já cadastradas que ele também lê, separadas por vírgula
+        #[arg(long, default_value = "")]
+        ler: String,
+    },
+    /// Cadastra uma pasta que um perfil pode ler além do repositório
+    Pasta { nome: String, caminho: PathBuf },
     /// Roda agora um fluxo aprovado
     Rodar {
         nome: String,
+        /// Tarefa do quadro que o fluxo lê
+        #[arg(long)]
+        tarefa: Option<i64>,
         /// param=valor; o valor é lido como JSON ou, se não for, como texto
         #[arg(value_parser = ler_param)]
         params: Vec<(String, Value)>,
@@ -147,11 +174,19 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
             println!("{}@{} guardado: {}", fluxo.nome, fluxo.versao, fluxo.sha256);
         }
         Comando::Mostrar { nome, versao } => {
-            revisar(&loja, &baixar(&loja, &relay, &sala, &nome, Some(versao)).await?)?;
+            let fluxo = baixar(&loja, &relay, &sala, &nome, Some(versao)).await?;
+            revisar(&loja, &fluxo, &loja.perfis_de(&fluxo))?;
         }
         Comando::Aprovar { nome, versao, quem, modo } => {
             let fluxo = baixar(&loja, &relay, &sala, &nome, Some(versao)).await?;
-            revisar(&loja, &fluxo)?;
+            let perfis = loja.perfis_de(&fluxo);
+            revisar(&loja, &fluxo, &perfis)?;
+            let perfis = perfis?;
+            let quem = nomes(&quem);
+            if !perfis.is_empty() {
+                let eu = relay.get(&format!("/agentes/{}", segmento(&relay.nome)), &[]).await?;
+                so_o_dono(&quem, eu["dono"].as_str())?;
+            }
             if !io::stdin().is_terminal() {
                 return Err(recusa("aprovar só num terminal interativo, pelo dono"));
             }
@@ -160,8 +195,7 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
             if digitado != comeco(&fluxo.sha256, 8) {
                 return Err(recusa("não aprovado"));
             }
-            let quem = quem.split(',').map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned).collect();
-            let a = loja.aprovar(&fluxo, quem, modo)?;
+            let a = loja.aprovar(&fluxo, quem, modo, &perfis)?;
             println!("aprovado: {}@{} ({}), quem pode pedir: {}", a.name, a.version, a.mode.nome(), a.quem());
         }
         Comando::Revogar { nome } => println!("{}", if loja.revogar(&nome)? { "revogado" } else { "não estava aprovado" }),
@@ -171,15 +205,22 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
             }
         }
         Comando::Repo { nome, url } => loja.adicionar_repo(&nome, &url)?,
-        Comando::Rodar { nome, params } => {
+        Comando::Perfil { nome, modelo, instrucoes, ler } => {
+            let texto = fs::read_to_string(&instrucoes).map_err(|e| recusa(format!("{}: {e}", instrucoes.display())))?;
+            loja.salvar_perfil(&nome, &modelo, &texto, nomes(&ler))?;
+        }
+        Comando::Pasta { nome, caminho } => println!("{nome}: {}", loja.adicionar_pasta(&nome, &caminho)?.display()),
+        Comando::Rodar { nome, tarefa, params } => {
             let aprovado = loja.aprovados()?.remove(&nome).ok_or_else(|| recusa("aprove o fluxo antes de rodar"))?;
             let fluxo = loja.abrir(&aprovado.sha256)?;
             let repos: Vec<String> = loja.repos()?.into_keys().collect();
             let params = validar_parametros(&fluxo, &Value::Object(params.into_iter().collect()), Some(&repos))?;
+            let perfis = loja.perfis_aprovados(&fluxo, &aprovado)?;
+            let tarefa = pedidos::ler_tarefa(&relay, &fluxo, tarefa).await?;
             let eu = relay.nome.clone();
-            let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &eu, eu: &eu, sala: &sala, cadeia: Vec::new() };
+            let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &eu, eu: &eu, sala: &sala, cadeia: Vec::new(), perfis, tarefa };
             let dono = async |no: &str| digitar(&format!("aprovar {no}? [s/N] ")).await.is_ok_and(|r| r == "s");
-            let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente(), pares: PeloRelay(relay), dono };
+            let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente()?, pares: PeloRelay(relay), dono };
             let r = executar(&loja, ordem, meios).await?;
             let resumo = json!({
                 "result": r.result, "reason": r.reason, "steps": r.steps, "outputs": r.outputs, "audit_file": r.audit_file,
@@ -209,11 +250,31 @@ async fn baixar(loja: &Loja, relay: &Relay, sala: &str, nome: &str, versao: Opti
     loja.abrir(&loja.guardar(&r.conteudo, r.layout.as_ref())?)
 }
 
-/// O que o dono lê antes de aprovar: o fluxo inteiro, o que mudou, o pior caso e a rede que ele pede.
-fn revisar(loja: &Loja, fluxo: &Fluxo) -> Result<(), Recusa> {
+fn nomes(lista: &str) -> BTreeSet<String> {
+    lista.split(',').map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned).collect()
+}
+
+/// O `code_agent` lê código com a conta do dono, no host: só ele pede.
+fn so_o_dono(quem: &BTreeSet<String>, dono: Option<&str>) -> Result<(), Recusa> {
+    let dono = dono.ok_or_else(|| recusa("fluxo com code_agent: este agente não tem dono no relay"))?;
+    if quem.len() == 1 && quem.contains(dono) {
+        return Ok(());
+    }
+    Err(recusa(format!("fluxo com code_agent: só o dono do agente pode pedir; use --quem {dono}")))
+}
+
+/// O que o dono lê antes de aprovar: o fluxo inteiro, o que mudou, os perfis, o pior caso e a rede que ele pede.
+fn revisar(loja: &Loja, fluxo: &Fluxo, perfis: &Result<Perfis, Recusa>) -> Result<(), Recusa> {
     let rede = if fluxo.ambiente.network.is_empty() { "nenhuma".to_owned() } else { fluxo.ambiente.network.join(", ") };
+    let perfis = match perfis {
+        Err(e) => format!("\n--- perfis ---\n{e}\n"),
+        Ok(p) => p.iter().map(|(nome, p)| {
+            let pastas: String = p.pastas.iter().map(|(n, c)| format!("também lê {n}: {}\n", c.display())).collect();
+            format!("\n--- perfil {nome} ({}) ---\n{pastas}{}\n", p.modelo, p.instrucoes.trim_end())
+        }).collect(),
+    };
     let texto = format!(
-        "{}\n--- diff contra o aprovado ---\n{}\npior caso: {} passos · rede: {rede} · sha256 {}",
+        "{}\n--- diff contra o aprovado ---\n{}{perfis}\npior caso: {} passos · rede: {rede} · sha256 {}",
         bonito(fluxo), loja.diff_contra_aprovado(fluxo)?, fluxo.pior_caso, fluxo.sha256,
     );
     // Quem lê pode fechar o cano antes do fim (`mostrar … | head`): não é erro.
@@ -259,5 +320,18 @@ async fn interrompido() {
     tokio::select! {
         Ok(()) = tokio::signal::ctrl_c() => {}
         _ = termino => {}
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn code_agent_so_a_pedido_do_dono() {
+        assert!(so_o_dono(&nomes("joao"), Some("joao")).is_ok());
+        for (quem, dono) in [("joao,bia", Some("joao")), ("bia", Some("joao")), ("", Some("joao")), ("joao", None)] {
+            assert!(so_o_dono(&nomes(quem), dono).is_err(), "{quem} {dono:?}");
+        }
     }
 }

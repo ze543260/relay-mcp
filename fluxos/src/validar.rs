@@ -30,12 +30,14 @@ regex!(HOST, r"^[a-z0-9.-]{1,253}$");
 regex!(REF_DE_SAIDA, r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$");
 
 /// Chave de cada tipo de nó e o que mais ele aceita, além das comuns.
-const TIPOS: [(&str, &[&str]); 12] = [
+const TIPOS: [(&str, &[&str]); 14] = [
     ("clone", &["ref"]),
+    ("worktree", &["ref"]),
     ("run", &[]),
     ("serve", &[]),
     ("agent", &[]),
     ("agent_step", &[]),
+    ("code_agent", &[]),
     ("if", &["then", "else"]),
     ("switch", &["cases", "default"]),
     ("for_each", &["body", "after"]),
@@ -129,10 +131,13 @@ pub struct Retry {
 #[derive(Debug, Clone)]
 pub enum Tipo {
     Clone { repo: String, git_ref: Option<String> },
+    /// Como o `clone`, mais a base (de onde a `ref` saiu da branch padrão) e uma cópia só de leitura para o `code_agent`.
+    Worktree { repo: String, git_ref: Option<String> },
     Run(Vec<String>),
     Serve { command: Vec<String>, port: i64 },
     Agent(String),
     AgentStep(PassoRemoto),
+    CodeAgent(PassoDeCodigo),
     If { cond: Condicao, then: String, senao: String },
     /// `sobre`: referência `no.saida` a uma saída choice.
     Switch { sobre: String, cases: BTreeMap<String, String>, default: String },
@@ -155,14 +160,61 @@ pub struct PassoRemoto {
     pub timeout: Duration,
 }
 
+/// Agente que lê o código com um perfil do dono da máquina (modelo e instruções não vêm do fluxo).
+#[derive(Debug, Clone)]
+pub struct PassoDeCodigo {
+    pub profile: String,
+    pub prompt: String,
+    pub context: Vec<Fonte>,
+}
+
+/// O que entra no contexto de um `code_agent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fonte {
+    /// Título e descrição da tarefa ligada ao pedido.
+    Tarefa,
+    /// Da base até o commit do `worktree`.
+    Diff,
+    /// Relatório de um `code_agent`, ou código de saída e fim do log de um `run`.
+    No(String),
+}
+
+impl Fonte {
+    pub fn nome(&self) -> &str {
+        match self {
+            Self::Tarefa => "task",
+            Self::Diff => "diff",
+            Self::No(id) => id,
+        }
+    }
+}
+
+impl Fluxo {
+    fn passos_de_codigo(&self) -> impl Iterator<Item = &PassoDeCodigo> {
+        self.nos.values().filter_map(|n| if let Tipo::CodeAgent(p) = &n.tipo { Some(p) } else { None })
+    }
+
+    /// Perfis que a máquina de quem executa precisa ter.
+    pub fn perfis(&self) -> BTreeSet<&str> {
+        self.passos_de_codigo().map(|p| p.profile.as_str()).collect()
+    }
+
+    /// Se algum passo lê a tarefa ligada ao pedido.
+    pub fn le_a_tarefa(&self) -> bool {
+        self.passos_de_codigo().any(|p| p.context.contains(&Fonte::Tarefa))
+    }
+}
+
 impl Tipo {
     pub fn nome(&self) -> &'static str {
         match self {
             Self::Clone { .. } => "clone",
+            Self::Worktree { .. } => "worktree",
             Self::Run(_) => "run",
             Self::Serve { .. } => "serve",
             Self::Agent(_) => "agent",
             Self::AgentStep(_) => "agent_step",
+            Self::CodeAgent(_) => "code_agent",
             Self::If { .. } => "if",
             Self::Switch { .. } => "switch",
             Self::ForEach { .. } => "for_each",
@@ -374,7 +426,7 @@ fn saidas(no: &Objeto, tipo: &str, onde: &str) -> Resultado<Option<BTreeMap<Stri
             saida.insert(nome.clone(), Saida::Inteiro);
             continue;
         }
-        if !["agent", "agent_step"].contains(&tipo) {
+        if !["agent", "agent_step", "code_agent"].contains(&tipo) {
             return Err(erro("saidas_invalidas", format!("{onde}: nó `{tipo}` não declara saídas.")));
         }
         let (tipo_s, de) = if tipo_s.is_some() {
@@ -452,6 +504,36 @@ fn passo_remoto(v: &Value, onde: &str) -> Resultado<PassoRemoto> {
     Ok(PassoRemoto { agent, workflow, version, expect_sha256, params, timeout })
 }
 
+fn passo_de_codigo(v: &Value, onde: &str) -> Resultado<PassoDeCodigo> {
+    const CONTEXTO_MAX: usize = 10;
+    let onde = format!("{onde}.code_agent");
+    let c = objeto(Some(v), &[&["profile", "access", "prompt", "context"]], &onde)?;
+    let profile = c.get("profile").and_then(Value::as_str).filter(|p| NOME.is_match(p)).ok_or_else(|| {
+        erro("perfil_invalido", format!("{onde}.profile: nome de um perfil da máquina de quem executa (minúsculas, números e hífen)."))
+    })?;
+    match c.get("access").and_then(Value::as_str) {
+        Some("read") => {}
+        Some("write") => return Err(erro("acesso_invalido", format!("{onde}.access: `write` ainda não existe; por enquanto só `read`."))),
+        _ => return Err(erro("acesso_invalido", format!("{onde}.access: use `read`."))),
+    }
+    let mut context = Vec::new();
+    let invalido = || erro("contexto_invalido", format!("{onde}.context: lista de até {CONTEXTO_MAX}, sem repetir, com `task`, `diff` ou ids de nós."));
+    if let Some(lista) = c.get("context") {
+        for item in lista.as_array().filter(|l| l.len() <= CONTEXTO_MAX).ok_or_else(invalido)? {
+            let fonte = match item.as_str().ok_or_else(invalido)? {
+                "task" => Fonte::Tarefa,
+                "diff" => Fonte::Diff,
+                id => Fonte::No(id.to_owned()),
+            };
+            if context.contains(&fonte) {
+                return Err(invalido());
+            }
+            context.push(fonte);
+        }
+    }
+    Ok(PassoDeCodigo { profile: profile.to_owned(), prompt: molde(c.get("prompt"), &format!("{onde}.prompt"))?, context })
+}
+
 fn tipo_do_no(nome: &str, no: &Objeto, params: &BTreeMap<String, Param>, onde: &str) -> Resultado<Tipo> {
     let valor = no.get(nome);
     let marcado = |t: Tipo| {
@@ -465,11 +547,10 @@ fn tipo_do_no(nome: &str, no: &Objeto, params: &BTreeMap<String, Param>, onde: &
         (Some(body), Some(after)) => Ok((body, after)),
         _ => Err(erro("laco_invalido", format!("{onde}: laço precisa de `body` e `after`."))),
     };
+    let git_ref = || no.get("ref").map(|r| molde(Some(r), &format!("{onde}.ref"))).transpose();
     Ok(match nome {
-        "clone" => Tipo::Clone {
-            repo: molde(valor, &format!("{onde}.clone"))?,
-            git_ref: no.get("ref").map(|r| molde(Some(r), &format!("{onde}.ref"))).transpose()?,
-        },
+        "clone" => Tipo::Clone { repo: molde(valor, &format!("{onde}.clone"))?, git_ref: git_ref()? },
+        "worktree" => Tipo::Worktree { repo: molde(valor, &format!("{onde}.worktree"))?, git_ref: git_ref()? },
         "run" => Tipo::Run(args(valor, &format!("{onde}.run"))?),
         "serve" => {
             let s = objeto(valor, &[&["command", "port"]], &format!("{onde}.serve"))?;
@@ -480,6 +561,7 @@ fn tipo_do_no(nome: &str, no: &Objeto, params: &BTreeMap<String, Param>, onde: &
         }
         "agent" => Tipo::Agent(molde(valor, &format!("{onde}.agent"))?),
         "agent_step" => Tipo::AgentStep(passo_remoto(valor.unwrap_or(&Value::Null), onde)?),
+        "code_agent" => Tipo::CodeAgent(passo_de_codigo(valor.unwrap_or(&Value::Null), onde)?),
         "if" => {
             let cond = Condicao::analisar(valor.unwrap_or(&Value::Null))?;
             match (seta(no, "then", onde)?, seta(no, "else", onde)?) {
@@ -554,8 +636,8 @@ fn no(nid: &str, nome: &str, o: &Objeto, params: &BTreeMap<String, Param>) -> Re
     let timeout = o.get("timeout").map(|t| duracao(t, &format!("{onde}.timeout"))).transpose()?;
     let retry = match o.get("retry") {
         None => None,
-        Some(_) if !["run", "agent", "agent_step"].contains(&nome) => {
-            return Err(erro("retry_invalido", format!("{onde}: retry só em run, agent e agent_step.")));
+        Some(_) if !["run", "agent", "agent_step", "code_agent"].contains(&nome) => {
+            return Err(erro("retry_invalido", format!("{onde}: retry só em run, agent, agent_step e code_agent.")));
         }
         r => {
             let r = objeto(r, &[&["times", "when"]], &format!("{onde}.retry"))?;
@@ -784,12 +866,33 @@ impl<'a> Grafo<'a> {
                     return Err(erro("switch_invalido", format!("Nó `{nid}`: caso(s) fora das opções: {}.", sobra.join(", "))));
                 }
             }
+            if let Tipo::CodeAgent(passo) = &no.tipo {
+                self.contexto_de_codigo(nid, passo)?;
+            }
             let falta: Vec<&str> =
                 moldes(&no.tipo).into_iter().filter(|m| !self.params.contains_key(*m) && !itens.contains(m)).collect();
             if !falta.is_empty() {
                 let detalhe = format!("Nó `{nid}`: {{{}}} não é parâmetro nem item de laço.", falta.join(", "));
                 return Err(erro("molde_inexistente", detalhe));
             }
+        }
+        Ok(())
+    }
+
+    /// Há um `worktree` para ler, e cada item do contexto é um só e produz texto.
+    fn contexto_de_codigo(&self, nid: &str, passo: &PassoDeCodigo) -> Resultado<()> {
+        if !self.nos.values().any(|n| matches!(n.tipo, Tipo::Worktree { .. })) {
+            return Err(erro("worktree_faltando", format!("Nó `{nid}`: `code_agent` precisa de um nó `worktree` no fluxo.")));
+        }
+        for fonte in &passo.context {
+            let nome = fonte.nome();
+            let detalhe = match (fonte, self.nos.get(nome).map(|n| &n.tipo)) {
+                (Fonte::No(_), Some(Tipo::CodeAgent(_) | Tipo::Run(_))) | (Fonte::Tarefa | Fonte::Diff, None) => continue,
+                (Fonte::No(_), None) => format!("`{nome}` não existe."),
+                (Fonte::No(_), Some(_)) => format!("`{nome}` não é um `code_agent` nem um `run`."),
+                (_, Some(_)) => format!("`{nome}` é reservado no contexto; dê outro id ao nó `{nome}`."),
+            };
+            return Err(erro("contexto_invalido", format!("Nó `{nid}`, context: {detalhe}")));
         }
         Ok(())
     }
@@ -839,9 +942,9 @@ impl<'a> Grafo<'a> {
 /// Moldes `{x}` usados no nó, sem repetir e em ordem.
 fn moldes(tipo: &Tipo) -> BTreeSet<&str> {
     let textos: Vec<&str> = match tipo {
-        Tipo::Clone { repo, git_ref } => [Some(repo), git_ref.as_ref()].into_iter().flatten().map(String::as_str).collect(),
+        Tipo::Clone { repo, git_ref } | Tipo::Worktree { repo, git_ref } => [Some(repo), git_ref.as_ref()].into_iter().flatten().map(String::as_str).collect(),
         Tipo::Run(args) | Tipo::Serve { command: args, .. } => args.iter().map(String::as_str).collect(),
-        Tipo::Agent(t) | Tipo::Fail(t) => vec![t],
+        Tipo::Agent(t) | Tipo::Fail(t) | Tipo::CodeAgent(PassoDeCodigo { prompt: t, .. }) => vec![t],
         Tipo::AgentStep(p) => p.params.values().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };

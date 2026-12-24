@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 pub use condicao::{Condicao, Contexto};
 pub use pedido::{preencher, preencher_valor, validar_cadeia, validar_parametros, validar_saidas_recebidas};
 pub use validar::{
-    validar, Ambiente, Fluxo, Limites, No, Opcoes, Param, PassoRemoto, Retry, Saida, Tipo,
+    validar, Ambiente, Fluxo, Fonte, Limites, No, Opcoes, Param, PassoDeCodigo, PassoRemoto, Retry, Saida, Tipo,
 };
 
 /// Tamanho máximo do fluxo em JSON.
@@ -58,6 +58,11 @@ pub fn erro(codigo: impl Into<Cow<'static, str>>, detalhe: impl Into<String>) ->
 /// Texto que serve de opção em `choice`/`list`: é o que o nome de um repo da lista local precisa ser.
 pub fn opcao_valida(texto: &str) -> bool {
     validar::VALOR.is_match(texto)
+}
+
+/// Nome de fluxo ou de perfil: minúsculas, números e hífen.
+pub fn nome_valido(texto: &str) -> bool {
+    validar::NOME.is_match(texto)
 }
 
 /// O fluxo sem `layout`, que é só visual e não entra no hash.

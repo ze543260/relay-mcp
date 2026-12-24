@@ -319,3 +319,53 @@ Ainda falta:
 - A rede filtrada (proxy de saída) é configuração do dono, não vem pronta.
 - Anexos (`report.md`, prints) ainda não sobem para a sala; o relatório volta no `resultado` do pedido, com até 8 KB.
 - Assinatura do publicador (fase 6).
+
+## 14. Agentes que leem código (`code_agent`)
+
+Fase 1 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa e revisar um PR, com um modelo por etapa. **Só leitura**: `access: write`, `sandbox_run` e `push_branch` são das fases 2 e 3 e ainda não existem.
+
+### 14.1 Os nós
+
+| Nó | Faz |
+|---|---|
+| `worktree: "{repo}"` | Baixa um repositório da lista local. Com `ref` (ex.: `pull/{pr}/head`), a base é o ponto em que ela saiu da branch padrão; sem `ref`, é a própria branch padrão, e o diff fica vazio |
+| `code_agent` | Abre o Claude Code do dono sobre essa árvore, com um perfil local. Precisa de um `worktree` antes |
+
+```json
+{"id": "revisao",
+ "code_agent": {"profile": "reviewer", "access": "read", "prompt": "Revise o PR {pr}.", "context": ["task", "diff", "testes"]},
+ "outputs": {"verdict": {"type": "choice", "from": ["ok", "fix"]}},
+ "timeout": "30m", "next": "fim"}
+```
+
+`context` é uma lista fechada: `task` (título e descrição da tarefa ligada ao pedido), `diff` (da base até o commit) ou o id de um `code_agent` (o relatório) ou de um `run` (código de saída e fim do log). Passo que ainda não rodou entra vazio. O diff é o do commit baixado: o que um `run` mudar na pasta não aparece nele nem para a IA.
+
+### 14.2 Perfis, na máquina do dono
+
+```bash
+relay executor pasta vault-arquitetura ~/vaults/arquitetura
+relay executor perfil reviewer --modelo opus --instrucoes reviewer.md --ler vault-arquitetura
+relay executor aprovar revisar-codigo --versao 1 --quem joao
+relay executor rodar revisar-codigo --tarefa 12 repo=joao/landing pr=7
+```
+
+O hash do perfil (modelo, instruções e caminho das pastas) entra na aprovação: mudou o perfil, o fluxo só volta a rodar depois de nova aprovação. O conteúdo das pastas não entra no hash.
+
+O `code_agent` usa a conta em que o Claude Code entrou ou, se definidas, `CLAUDE_CODE_OAUTH_TOKEN` ou `ANTHROPIC_API_KEY`.
+
+### 14.3 Segurança
+
+Este passo é a exceção à regra de que nada roda no host além do `git fetch`. O que a limita:
+
+- **Ferramentas**: só `Read`, `Grep` e `Glob`. O Claude Code abre com `--restricted` (confinado à árvore e às pastas do perfil) e `--safe-mode` (sem CLAUDE.md, hooks, plugins e skills), sem MCP. Versão antiga, sem essas opções, falha o passo.
+- **Duas cópias do código**: a IA lê uma que não é montada no container e em que todo link do repositório é um arquivo de texto. O `.git` fica fora das duas.
+- **Pastas do perfil**: a pasta do usuário e a loja do executor são recusadas, e um link que saia da pasta recusa o fluxo.
+- **Tarefa congelada**: lida uma vez, mostrada ao dono na confirmação e gravada na auditoria.
+- **Só o dono pede**, sempre no modo `confirm`.
+- **Gasto**: `RELAY_EXEC_GASTO_MAX` dólares por execução (padrão 10). O custo de cada passo fica na auditoria; chamada sem resposta conta como o máximo que podia gastar.
+
+O confinamento das ferramentas é do Claude Code, não nosso. Antes de aprovar o primeiro fluxo com `code_agent`, e a cada atualização dele, rode o teste que confere isso com o programa de verdade (gasta alguns centavos):
+
+```bash
+cargo test -p relay confinamento -- --ignored
+```

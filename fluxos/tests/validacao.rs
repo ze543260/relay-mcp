@@ -178,3 +178,60 @@ fn parametros_do_pedido() {
         assert!(validar_parametros(&f, &ruim, Some(&repos)).is_err(), "{ruim}");
     }
 }
+
+/// Planeja a tarefa e revisa o PR, só lendo.
+fn de_codigo() -> Value {
+    let veredito = json!({ "verdict": { "type": "choice", "from": ["ok", "fix"] } });
+    json!({
+        "name": "revisar-codigo", "version": 1, "environment": { "image": "alpine:3" },
+        "params": { "repo": { "type": "choice", "from": "approved_repos" }, "pr": { "type": "integer", "min": 1 } },
+        "nodes": [
+            { "id": "pasta", "worktree": "{repo}", "ref": "pull/{pr}/head", "next": "testes" },
+            { "id": "testes", "run": ["true"], "outputs": { "exit_code": "integer" }, "next": "plano" },
+            { "id": "plano", "code_agent": { "profile": "planner", "access": "read", "prompt": "Planeje.", "context": ["task"] },
+              "next": "revisao" },
+            { "id": "revisao", "outputs": veredito, "retry": { "times": 1 }, "timeout": "30m", "next": "fim", "code_agent": {
+                "profile": "reviewer", "access": "read", "prompt": "Revise o PR {pr}.", "context": ["diff", "plano", "testes"] } },
+            { "id": "fim", "end": true },
+        ],
+    })
+}
+
+/// O fluxo de código com um campo do `code_agent` do nó `revisao` trocado.
+fn com_agente(campo: &str, valor: Value) -> Value {
+    let mut doc = de_codigo();
+    doc["nodes"][3]["code_agent"] = trocar(doc["nodes"][3]["code_agent"].take(), campo, valor);
+    doc
+}
+
+#[test]
+fn agente_de_codigo_so_le_e_usa_o_perfil_do_dono() {
+    let f = aceita(de_codigo());
+    assert_eq!((f.perfis().into_iter().collect::<Vec<_>>(), f.le_a_tarefa(), f.pior_caso), (vec!["planner", "reviewer"], true, 6));
+    assert!(!aceita(fluxo()).le_a_tarefa() && aceita(fluxo()).perfis().is_empty());
+    for acesso in [json!("write"), json!("admin"), Value::Null] {
+        recusa(com_agente("access", acesso), "acesso_invalido");
+    }
+    recusa(com_agente("model", json!("opus")), "chave_desconhecida"); // o modelo é do dono, não do fluxo
+    recusa(com_agente("profile", json!("../x")), "perfil_invalido");
+    recusa(com_agente("prompt", json!("Revise {segredo}.")), "molde_inexistente");
+    recusa(com_agente("prompt", Value::Null), "texto_invalido");
+}
+
+#[test]
+fn contexto_do_agente_de_codigo_e_uma_lista_fechada() {
+    aceita(com_agente("context", Value::Null));
+    for ruim in [json!(["nada"]), json!(["pasta"]), json!(["diff", "diff"]), json!([1]), json!("diff")] {
+        recusa(com_agente("context", ruim), "contexto_invalido");
+    }
+    // Um nó chamado `diff` só atrapalha quem cita `diff` no contexto.
+    let mut ambiguo = com_agente("context", json!(["diff"]));
+    ambiguo["nodes"][1]["id"] = json!("diff");
+    ambiguo["nodes"][0]["next"] = json!("diff");
+    recusa(ambiguo.clone(), "contexto_invalido");
+    ambiguo["nodes"][3]["code_agent"]["context"] = json!([]);
+    aceita(ambiguo);
+    let mut sem_pasta = de_codigo();
+    sem_pasta["nodes"][0] = json!({ "id": "pasta", "clone": "{repo}", "next": "testes" });
+    recusa(sem_pasta, "worktree_faltando");
+}

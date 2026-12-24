@@ -12,8 +12,9 @@ use serde_json::{json, Map, Value};
 
 use super::agente::{Agente, Claude};
 use super::loja::{Loja, Modo};
-use super::maquina::{executar, Meios, Ordem, Registro};
+use super::maquina::{executar, Meios, Ordem, Registro, Tarefa};
 use super::pares::{Pares, PeloRelay};
+use super::perfis::Perfis;
 use super::sandbox::{Docker, Sandbox};
 use super::{comeco, recusa, Recusa, PAUSA};
 use crate::relay::{tipar, Relay};
@@ -32,6 +33,7 @@ pub struct Pedido {
     pub expect_sha256: Option<String>,
     pub params: Option<Value>,
     pub chain: Option<Value>,
+    pub tarefa_id: Option<i64>,
 }
 
 /// Um pedido que pode rodar.
@@ -41,6 +43,7 @@ struct Conferido {
     params: Map<String, Value>,
     cadeia: Vec<String>,
     modo: Modo,
+    perfis: Perfis,
 }
 
 /// Aprovado aqui nessa versão e com o hash esperado, por quem pode pedir, com parâmetros válidos e sem ciclo na cadeia.
@@ -60,7 +63,29 @@ fn conferir(loja: &Loja, eu: &str, p: &Pedido) -> Result<Conferido, Recusa> {
     let fluxo = loja.abrir(&aprovado.sha256)?;
     let repos: Vec<String> = loja.repos()?.into_keys().collect();
     let params = validar_parametros(&fluxo, p.params.as_ref().unwrap_or(&json!({})), Some(&repos))?;
-    Ok(Conferido { fluxo, params, cadeia, modo: aprovado.mode })
+    let perfis = loja.perfis_aprovados(&fluxo, &aprovado)?;
+    Ok(Conferido { fluxo, params, cadeia, modo: aprovado.mode, perfis })
+}
+
+/// O texto da tarefa, se o fluxo o lê.
+pub async fn ler_tarefa(relay: &Relay, fluxo: &Fluxo, id: Option<i64>) -> Result<Option<Tarefa>, Recusa> {
+    if !fluxo.le_a_tarefa() {
+        return Ok(None);
+    }
+    let id = id.ok_or_else(|| recusa("este fluxo lê uma tarefa do quadro, e o pedido não está ligado a nenhuma"))?;
+    Ok(Some(tipar(relay.get(&format!("/tarefas/{id}"), &[]).await?)?))
+}
+
+/// O que o dono lê antes de confirmar. A tarefa é texto de terceiros: sem caracteres de controle, ela não mexe no terminal.
+fn resumo(p: &Pedido, c: &Conferido, tarefa: Option<&Tarefa>) -> String {
+    let mut texto = format!("{} pediu {}@{} com {}", p.de, c.fluxo.nome, c.fluxo.versao, json!(c.params));
+    for (nome, perfil) in &c.perfis {
+        texto += &format!("\n   perfil {nome}: {}", perfil.modelo);
+    }
+    if let Some(t) = tarefa {
+        texto += &format!("\n   tarefa #{}: {}", t.id, t.to_string().replace('\n', "\n   │ "));
+    }
+    texto.chars().filter(|c| *c == '\n' || !c.is_control()).collect()
 }
 
 /// Espera o dono responder com `confirmar <id>` ou `negar <id>`. Sem resposta, é não.
@@ -98,22 +123,28 @@ where
 {
     let caminho = format!("/fluxos/pedidos/{}/estado", p.id);
     let responder = async |corpo: Value| relay.enviar(Method::POST, &caminho, &corpo).await;
-    let Conferido { fluxo, params, cadeia, modo } = match conferir(loja, &relay.nome, p) {
+    let conferido = async {
+        let c = conferir(loja, &relay.nome, p)?;
+        let tarefa = ler_tarefa(relay, &c.fluxo, p.tarefa_id).await?;
+        Ok::<_, Recusa>((c, tarefa))
+    };
+    let (conferido, tarefa) = match conferido.await {
         Ok(c) => c,
         Err(e) => {
             responder(json!({ "estado": "recusado", "motivo": e.to_string() })).await?;
             return Ok(None);
         }
     };
-    if modo == Modo::Confirm {
-        let texto = format!("{} pediu {}@{} com {}", p.de, fluxo.nome, fluxo.versao, json!(params));
+    if conferido.modo == Modo::Confirm {
+        let texto = resumo(p, &conferido, tarefa.as_ref());
         if !dono_confirma(loja, p.id, &texto).await? {
             responder(json!({ "estado": "recusado", "motivo": "o dono não confirmou" })).await?;
             return Ok(None);
         }
     }
     responder(json!({ "estado": "aceito" })).await?;
-    let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &p.de, eu: &relay.nome, sala: &p.sala, cadeia };
+    let Conferido { fluxo, params, cadeia, perfis, .. } = conferido;
+    let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: &p.de, eu: &relay.nome, sala: &p.sala, cadeia, perfis, tarefa };
     let r = match executar(loja, ordem, meios).await {
         Ok(r) => r,
         Err(e) => {
@@ -163,7 +194,7 @@ async fn proximo(loja: &Loja, relay: &Relay, vistos: &mut HashSet<i64>) -> Resul
     let pedido: Pedido = tipar(topo)?;
     // Sem o dono na frente do terminal, nó `approval` é sempre negado.
     let dono = async |_: &str| false;
-    let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente(), pares: PeloRelay(relay.clone()), dono };
+    let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente()?, pares: PeloRelay(relay.clone()), dono };
     if let Some(r) = atender(loja, relay, &pedido, meios).await? {
         println!("pedido {}: {} ({})", pedido.id, r.result, r.audit_file.display());
     }
@@ -268,7 +299,7 @@ mod testes {
 
     fn aprovar(loja: &Loja, doc: &Value, modo: Modo) -> Fluxo {
         let fluxo = guardado(loja, doc);
-        loja.aprovar(&fluxo, ["claude-ana".to_owned(), "claude-bia".to_owned()].into(), modo).unwrap();
+        loja.aprovar(&fluxo, ["claude-ana".to_owned(), "claude-bia".to_owned()].into(), modo, &loja.perfis_de(&fluxo).unwrap()).unwrap();
         fluxo
     }
 
@@ -357,6 +388,47 @@ mod testes {
         assert!(super::super::responder(&loja, 1, "yes").is_err());
     }
 
+    #[tokio::test]
+    async fn dono_confirma_vendo_a_tarefa_e_os_perfis() {
+        let ((_pasta, loja), falso) = (loja(), RelayFalso::no_ar());
+        loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing").unwrap();
+        perfis_prontos(&loja);
+        aprovar(&loja, &de_codigo(), Modo::Confirm);
+        let ana = falso.de("claude-ana");
+        let base = json!({ "nome": "revisar-codigo", "versao": 1, "params": { "repo": "joao/landing", "pr": 7 } });
+        falso.pedidos.lock().unwrap().push(novo(1, "claude-bia", json!({})));
+
+        // Sem tarefa ligada, nem pergunta ao dono.
+        assert!(atender(&loja, &ana, &pedido(base.clone()), meios(&SandboxFalso::default())).await.unwrap().is_none());
+        assert!(falso.pedido(1)["motivo"].as_str().unwrap().contains("não está ligado a nenhuma"));
+
+        let mut p = pedido(base);
+        p.tarefa_id = Some(9);
+        *falso.catalogo.lock().unwrap() = json!({ "id": 9, "titulo": "Trocar o rodapé\u{1b}[2J", "descricao": "Linha 1\nLinha 2", "status": "a_fazer" });
+        let responde = async {
+            while !loja.confirmacao(1, "pending").exists() {
+                tokio::time::sleep(PAUSA).await;
+            }
+            let texto = fs::read_to_string(loja.confirmacao(1, "pending")).unwrap();
+            assert!(texto.contains("\n   perfil planner: opus\n   perfil reviewer: opus\n   tarefa #9: Trocar o rodapé[2J\n"), "{texto}");
+            assert!(texto.contains("│ Linha 1\n   │ Linha 2") && !texto.contains('\u{1b}'), "{texto}");
+            // Mudar a tarefa depois de lida não muda a execução.
+            falso.catalogo.lock().unwrap()["descricao"] = json!("outra coisa");
+            super::super::responder(&loja, 1, "yes").unwrap();
+        };
+        let mut meios = meios(&SandboxFalso::default());
+        meios.agente = AgenteFalso(json!({ "verdict": "ok" }));
+        let (r, ()) = tokio::join!(atender(&loja, &ana, &p, meios), responde);
+        let r = r.unwrap().unwrap();
+        assert_eq!((r.result, r.task.unwrap().descricao.as_deref()), ("ok", Some("Linha 1\nLinha 2")));
+        assert!(r.report.contains("Linha 1"));
+
+        // Perfil trocado depois da aprovação: recusado antes de perguntar.
+        loja.salvar_perfil("reviewer", "haiku", "Revise.", Default::default()).unwrap();
+        assert!(atender(&loja, &ana, &p, super::super::dubles::meios(&SandboxFalso::default())).await.unwrap().is_none());
+        assert!(falso.pedido(1)["motivo"].as_str().unwrap().contains("`reviewer` mudou depois da aprovação"));
+    }
+
     /// Dois executores: a Ana roda `ship`, que pede `review-ux` à Bia.
     #[tokio::test]
     async fn passo_de_outro_agente_roda_no_executor_dele() {
@@ -384,7 +456,7 @@ mod testes {
             ],
         }));
         let Value::Object(params) = json!({ "pr": 7 }) else { unreachable!() };
-        let ordem = Ordem { fluxo: &ship, params, quem_pediu: "claude-ana", eu: "claude-ana", sala: "geral", cadeia: vec![] };
+        let ordem = Ordem { fluxo: &ship, params, quem_pediu: "claude-ana", eu: "claude-ana", sala: "geral", cadeia: vec![], perfis: Perfis::new(), tarefa: None };
         let sandbox = SandboxFalso::default();
         let Meios { sandbox: s, agente, dono, .. } = meios(&sandbox);
         let da_ana = executar(&loja_ana, ordem, Meios { sandbox: s, agente, pares: PeloRelay(falso.de("claude-ana")), dono });

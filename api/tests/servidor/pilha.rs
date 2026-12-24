@@ -169,7 +169,11 @@ fn tarefa_que_ja_existe_roda_por_fluxo() {
     let f = Fila::nova();
     let t = tarefa(&f.r, "geral", "Rodar a suíte do PR 7", "bia", json!({}));
     let rodar = || f.r.post(&f.ana, &format!("/tarefas/{t}/fluxo"), json!({ "agente": "bot", "nome": "test-pr", "versao": 4, "params": { "pr": 7 } }));
-    let p = id(&rodar().ok(201));
+    let pedido = rodar().ok(201);
+    let p = id(&pedido);
+    // É por aqui que o executor acha o texto da tarefa.
+    assert_eq!(pedido["tarefa_id"], t);
+    assert_eq!(f.r.get(&f.bot, "/fluxos/pedidos?agente=bot&ordem=pilha").ok(200)[0]["tarefa_id"], t);
     let item = f.item(p).unwrap();
     assert_eq!((&item["id"], &item["titulo"], &item["responsavel"]), (&json!(t), &json!("Rodar a suíte do PR 7"), &json!("bot")));
     rodar().erro(409, "tarefa_com_pedido");

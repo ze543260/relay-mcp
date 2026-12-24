@@ -38,7 +38,8 @@ const RESULTADO_MAX: usize = 16_000;
 /// Segundos para o dono aceitar.
 const PRAZO_PADRAO: i64 = 1800;
 const COLS_PEDIDO: &str = "p.id, p.sala, p.de, p.agente, p.nome, p.versao, p.expect_sha256, p.params, p.cadeia, p.correlation_id, \
-                           p.estado, p.resultado, p.motivo, p.criado, p.atualizado, p.expira";
+                           p.estado, p.resultado, p.motivo, p.criado, p.atualizado, p.expira, \
+                           (SELECT MAX(l.id) FROM tarefa l WHERE l.pedido_id=p.id)";
 const SALA_DO_PEDIDO: &str = "SELECT sala FROM fluxo_pedido WHERE id=?";
 const DEVAGAR: &str = "Devagar: limite de envio atingido.";
 
@@ -164,6 +165,7 @@ fn pedido_da_linha(r: &Row) -> rusqlite::Result<Value> {
         "versao": coluna(r, 5)?, "expect_sha256": coluna(r, 6)?, "params": json_da_coluna(r, 7)?, "chain": json_da_coluna(r, 8)?,
         "correlation_id": coluna(r, 9)?, "estado": coluna(r, 10)?, "resultado": json_da_coluna(r, 11)?, "motivo": coluna(r, 12)?,
         "criado_em": iso(r.get(13)?), "atualizado_em": iso(r.get(14)?), "expira_em": iso(r.get(15)?),
+        "tarefa_id": coluna(r, 16)?,
     }))
 }
 

@@ -6,15 +6,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use relay_fluxos::{preencher, preencher_valor, validar_saidas_recebidas, Contexto, Fluxo, No, Tipo};
-use serde::Serialize;
+use relay_fluxos::{preencher, preencher_valor, validar_saidas_recebidas, Contexto, Fluxo, Fonte, No, Tipo};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::agente::Agente;
+use super::codigo::{Leitura, Resposta};
 use super::loja::Loja;
 use super::pares::Pares;
-use super::sandbox::{clonar, Sandbox, SAIDA_MAX};
+use super::perfis::Perfis;
+use super::sandbox::{clonar, Arvore, Sandbox, SAIDA_MAX};
 use super::{comeco, fim, Recusa, RELATORIO_MAX};
 
 const PRAZO_PADRAO: Duration = Duration::from_secs(15 * 60);
@@ -38,6 +40,24 @@ pub struct Ordem<'a> {
     pub sala: &'a str,
     /// Os fluxos de outros agentes que levaram a este.
     pub cadeia: Vec<String>,
+    /// Os que o fluxo cita, já conferidos com a aprovação.
+    pub perfis: Perfis,
+    /// Lida uma vez, antes de o dono confirmar: editar a tarefa depois não muda a execução.
+    pub tarefa: Option<Tarefa>,
+}
+
+/// O texto da tarefa ligada ao pedido, como estava quando ele foi atendido.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tarefa {
+    pub id: i64,
+    pub titulo: String,
+    pub descricao: Option<String>,
+}
+
+impl std::fmt::Display for Tarefa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\n\n{}", self.titulo, self.descricao.as_deref().unwrap_or("(sem descrição)"))
+    }
 }
 
 /// O que fica na auditoria.
@@ -50,6 +70,8 @@ pub struct Registro {
     pub sha256: String,
     pub params: Map<String, Value>,
     pub chain: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<Tarefa>,
     /// `ok` ou `falhou`.
     pub result: &'static str,
     pub reason: Option<String>,
@@ -112,6 +134,13 @@ struct Maquina<'a, S, A, P, D> {
     /// Comandos e o fim da saída de cada um: é o contexto do passo `agent`.
     logs: Vec<String>,
     relatorios: Vec<String>,
+    /// O que cada `run` e `code_agent` deixou para o contexto dos próximos.
+    relatos: BTreeMap<&'a str, String>,
+    perfis: Perfis,
+    tarefa: Option<Tarefa>,
+    arvore: Option<Arvore>,
+    /// Dólares dos passos `code_agent`.
+    gasto: f64,
     trilha: Vec<Evento>,
 }
 
@@ -124,7 +153,7 @@ where
     D: AsyncFn(&str) -> bool,
 {
     let inicio = Instant::now();
-    let Ordem { fluxo, params, quem_pediu, eu, sala, mut cadeia } = ordem;
+    let Ordem { fluxo, params, quem_pediu, eu, sala, mut cadeia, perfis, tarefa } = ordem;
     cadeia.push(format!("{eu}:{}@{}", fluxo.nome, fluxo.versao));
     // Criada antes da máquina para sair depois dela: largada no meio, a execução derruba o container primeiro.
     let pasta = pasta_temporaria()?;
@@ -142,6 +171,11 @@ where
         saidas: Map::new(),
         logs: Vec::new(),
         relatorios: Vec::new(),
+        relatos: BTreeMap::new(),
+        perfis,
+        tarefa,
+        arvore: None,
+        gasto: 0.0,
         trilha: Vec::new(),
     };
     let (result, reason) = match maquina.rodar().await {
@@ -151,7 +185,7 @@ where
         Err(Parada::Erro(e)) => ("falhou", Some(format!("erro do executor: {e}"))),
     };
     maquina.meios.sandbox.parar().await;
-    let Maquina { passos, saidas, relatorios, trilha, .. } = maquina;
+    let Maquina { passos, saidas, relatorios, trilha, tarefa, .. } = maquina;
     let mut registro = Registro {
         run_id: comeco(&Uuid::new_v4().simple().to_string(), 12).to_owned(),
         requested_by: quem_pediu.to_owned(),
@@ -160,6 +194,7 @@ where
         sha256: fluxo.sha256.clone(),
         params,
         chain: cadeia,
+        task: tarefa,
         result,
         reason,
         steps: passos,
@@ -298,6 +333,19 @@ where
                 self.registrar(nid, json!({ "type": "clone", "repo": nome, "ref": git_ref }));
                 Ok(Feito::Passo { ok: true })
             }
+            Tipo::Worktree { repo, git_ref } => {
+                let nome = preencher(repo, &self.moldes);
+                let Some(url) = self.repos.get(&nome) else {
+                    return Err(Parada::Falha(format!("repo {nome} não está na lista local")));
+                };
+                let git_ref = git_ref.as_ref().map(|r| preencher(r, &self.moldes));
+                let arvore = self.meios.sandbox.preparar(url, git_ref.as_deref(), self.pasta).await?;
+                self.registrar(nid, json!({
+                    "type": "worktree", "repo": nome, "ref": git_ref, "base": arvore.base, "commit": arvore.commit,
+                }));
+                self.arvore = Some(arvore);
+                Ok(Feito::Passo { ok: true })
+            }
             Tipo::Run(args) => {
                 let args = self.preencher_todos(args);
                 let resta = self.resta()?;
@@ -307,6 +355,7 @@ where
                     self.saidas.insert("exit_code".into(), codigo.into());
                 }
                 self.logs.push(format!("$ {}  (código {codigo})\n{}", args.join(" "), fim(&saida, 2_000)));
+                self.relatos.insert(nid, format!("código de saída: {codigo}\n{}", fim(&saida, SAIDA_MAX)));
                 self.registrar(nid, json!({ "type": "run", "args": args, "exit_code": codigo, "output": fim(&saida, 1_000) }));
                 Ok(Feito::Passo { ok: codigo == 0 })
             }
@@ -332,6 +381,44 @@ where
                 self.guardar_saidas(nid, valores);
                 Ok(Feito::Passo { ok: true })
             }
+            Tipo::CodeAgent(passo) => {
+                let resta = self.resta()?;
+                let (Some(arvore), Some(perfil)) = (&self.arvore, self.perfis.get(&passo.profile)) else {
+                    return Err(Parada::Falha(format!("`{nid}`: nenhum `worktree` rodou antes, ou falta o perfil `{}`", passo.profile)));
+                };
+                let declaradas = no.outputs.clone().unwrap_or_default();
+                let contexto: Vec<_> = passo.context.iter().map(|f| (f.nome().to_owned(), self.parte(f, arvore))).collect();
+                let leitura = Leitura {
+                    perfil,
+                    prompt: &preencher(&passo.prompt, &self.moldes),
+                    contexto: &contexto,
+                    saidas: &declaradas,
+                    arvore: &arvore.leitura,
+                    prazo: no.timeout.unwrap_or(resta).min(resta),
+                    gasto: self.gasto,
+                };
+                let Resposta { custo, resultado } = self.meios.agente.ler_codigo(&leitura).await;
+                let modelo = perfil.modelo.clone();
+                self.gasto += custo;
+                let conferida = resultado.and_then(|(recebidas, relatorio)| {
+                    Ok((validar_saidas_recebidas(&declaradas, &recebidas, &format!("nó {nid}"))?, relatorio))
+                });
+                let mut dados = json!({ "type": "code_agent", "profile": passo.profile, "model": modelo, "cost_usd": custo });
+                let (valores, relatorio) = match conferida {
+                    Ok(c) => c,
+                    Err(e) => {
+                        dados["error"] = e.to_string().into();
+                        self.registrar(nid, dados);
+                        return Err(Parada::Falha(format!("`{nid}`: {e}")));
+                    }
+                };
+                dados["outputs"] = json!(valores);
+                self.registrar(nid, dados);
+                self.relatorios.push(format!("## {}\n\n{relatorio}", no.label.as_deref().unwrap_or(nid)));
+                self.relatos.insert(nid, relatorio);
+                self.guardar_saidas(nid, valores);
+                Ok(Feito::Passo { ok: true })
+            }
             Tipo::AgentStep(passo) => {
                 let params = passo.params.iter().map(|(k, v)| (k.clone(), preencher_valor(v, &self.moldes))).collect();
                 let prazo = passo.timeout.min(self.resta()?);
@@ -352,6 +439,15 @@ where
                 self.guardar_saidas(nid, valores);
                 Ok(Feito::Passo { ok: true })
             }
+        }
+    }
+
+    /// O texto de uma parte do contexto. Passo que ainda não rodou entra vazio.
+    fn parte(&self, fonte: &Fonte, arvore: &Arvore) -> String {
+        match fonte {
+            Fonte::Tarefa => self.tarefa.as_ref().map(Tarefa::to_string).unwrap_or_default(),
+            Fonte::Diff => arvore.diff.clone(),
+            Fonte::No(id) => self.relatos.get(id.as_str()).cloned().unwrap_or_default(),
         }
     }
 
@@ -405,7 +501,9 @@ mod testes {
         loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing").unwrap();
         let fluxo = guardado(&loja, doc);
         let Value::Object(params) = params else { panic!("params é objeto") };
-        let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: "claude-bia", eu: "claude-ana", sala: "geral", cadeia: vec![] };
+        perfis_prontos(&loja);
+        let perfis = loja.perfis_de(&fluxo).unwrap();
+        let ordem = Ordem { fluxo: &fluxo, params, quem_pediu: "claude-bia", eu: "claude-ana", sala: "geral", cadeia: vec![], perfis, tarefa: Some(tarefa()) };
         let r = executar(&loja, ordem, meios).await.unwrap();
         let auditado: Value = serde_json::from_slice(&fs::read(&r.audit_file).unwrap()).unwrap();
         assert_eq!(auditado, serde_json::to_value(&r).unwrap());
@@ -602,6 +700,50 @@ mod testes {
         assert_eq!(motivo(&r), "repo outro/repo não está na lista local");
         let r = rodar(&completo(), params("joao/landing"), meios(&sandbox)).await;
         assert!(motivo(&r).starts_with("erro do executor: git falhou: "), "{}", motivo(&r));
+    }
+
+    #[tokio::test]
+    async fn agente_de_codigo_le_a_arvore_com_o_contexto_pedido() {
+        let sandbox = SandboxFalso::default();
+        let agente = AgenteFalso(json!({ "verdict": "fix" }));
+        let r = rodar(&de_codigo(), json!({ "repo": "joao/landing", "pr": 7 }), Meios { agente, ..meios(&sandbox) }).await;
+        assert_eq!((r.result, motivo(&r), r.outputs["verdict"].as_str()), ("ok", "", Some("fix")));
+        assert_eq!(da_trilha(&r, "worktree"), [&json!({
+            "type": "worktree", "repo": "joao/landing", "ref": "pull/7/head", "base": "b0", "commit": "c1",
+        })]);
+        let passos = da_trilha(&r, "code_agent");
+        assert_eq!(passos[1], &json!({
+            "type": "code_agent", "profile": "reviewer", "model": "opus", "cost_usd": 0.5, "outputs": { "verdict": "fix" },
+        }));
+        assert_eq!(r.task, Some(tarefa()));
+        // O plano lê a tarefa; a revisão, o diff, o plano e os testes. O gasto anterior vai junto.
+        let plano = "Planeje. | Planeje bem. | gasto 0 | task=Trocar o rodapé\n\nO link está quebrado.";
+        assert!(r.report.contains(&format!("## plano\n\n{plano}")), "{}", r.report);
+        let revisao = format!("Revise o PR 7. | Revise. | gasto 0.5 | diff=+linha | plano={plano} | testes=código de saída: 0\nsaída de true");
+        assert!(r.report.contains(&revisao), "{}", r.report);
+    }
+
+    #[tokio::test]
+    async fn agente_de_codigo_sem_arvore_ou_fora_das_opcoes_falha() {
+        let sandbox = SandboxFalso::default();
+        let params = json!({ "repo": "joao/landing", "pr": 7 });
+        let agente = AgenteFalso(json!({ "verdict": "talvez" }));
+        let mut doc = de_codigo();
+        doc["nodes"].as_array_mut().unwrap().remove(2); // só a revisão, que declara saídas
+        doc["nodes"][1]["next"] = json!("revisao");
+        doc["nodes"][2]["code_agent"]["context"] = json!(["diff"]);
+        let r = rodar(&doc, params.clone(), Meios { agente, ..meios(&sandbox) }).await;
+        assert!(motivo(&r).starts_with("`revisao`: ") && motivo(&r).contains("verdict"), "{}", motivo(&r));
+        // A tentativa que falhou também aparece, com o custo.
+        assert_eq!(da_trilha(&r, "code_agent").iter().map(|d| d["cost_usd"].as_f64().unwrap()).sum::<f64>(), 1.0);
+        let mut tarde = de_codigo();
+        tarde["nodes"] = json!([
+            { "id": "plano", "code_agent": { "profile": "planner", "access": "read", "prompt": "Planeje." }, "next": "pasta" },
+            { "id": "pasta", "worktree": "{repo}", "next": "fim" },
+            { "id": "fim", "end": true },
+        ]);
+        let r = rodar(&tarde, params, meios(&sandbox)).await;
+        assert!(motivo(&r).contains("nenhum `worktree` rodou antes"), "{}", motivo(&r));
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@
 //! - `objects/sha256/xx/<hash>.json`: forma canônica, somente leitura; o nome é o hash
 //! - `approved.json` e, ao lado, `approved.json.sha256`: o que pode rodar e quem pode pedir
 //! - `repos.json`: a lista `approved_repos`
+//! - `profiles.json`, `profiles/` e `folders.json`: ver `perfis`
 //! - `layout/<hash>.json`: posições do editor (só visual), `audit/` e `confirmations/`
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use super::perfis::Perfis;
 use super::{comeco, recusa, Recusa};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
@@ -42,6 +44,9 @@ pub struct Aprovado {
     pub approved_at: String,
     pub mode: Modo,
     pub name: String,
+    /// Perfil → hash dele quando o dono aprovou. Só em fluxo com `code_agent`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, String>,
     pub sha256: String,
     pub version: i64,
 }
@@ -68,7 +73,7 @@ pub fn bonito(fluxo: &Fluxo) -> String {
     format!("{:#}\n", fluxo.doc)
 }
 
-fn ler(caminho: &Path) -> io::Result<Option<Vec<u8>>> {
+pub fn ler(caminho: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(caminho) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -94,6 +99,10 @@ impl Loja {
             fs::create_dir_all(raiz.join(sub)).map_err(|e| recusa(format!("loja local em {}: {e}", raiz.display())))?;
         }
         Ok(Self { raiz })
+    }
+
+    pub fn raiz(&self) -> &Path {
+        &self.raiz
     }
 
     fn objeto(&self, sha: &str) -> PathBuf {
@@ -153,7 +162,11 @@ impl Loja {
         fs::write(self.raiz.join("approved.json.sha256"), sha256(texto.as_bytes()))
     }
 
-    pub fn aprovar(&self, fluxo: &Fluxo, quem: BTreeSet<String>, modo: Modo) -> Result<Aprovado, Recusa> {
+    /// `perfis`: os que o dono acabou de ler, de `perfis_de`.
+    pub fn aprovar(&self, fluxo: &Fluxo, quem: BTreeSet<String>, modo: Modo, perfis: &Perfis) -> Result<Aprovado, Recusa> {
+        if modo == Modo::Audit && !perfis.is_empty() {
+            return Err(recusa("fluxo com code_agent só no modo confirm"));
+        }
         if modo == Modo::Audit && !fluxo.ambiente.network.is_empty() {
             return Err(recusa("modo audit só para fluxos sem rede"));
         }
@@ -163,6 +176,7 @@ impl Loja {
             approved_at: Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
             mode: modo,
             name: fluxo.nome.clone(),
+            profiles: perfis.iter().map(|(nome, p)| (nome.clone(), p.hash())).collect(),
             sha256: fluxo.sha256.clone(),
             version: fluxo.versao,
         };
@@ -224,7 +238,7 @@ impl Loja {
 
 #[cfg(test)]
 mod testes {
-    use super::super::dubles::{completo, guardado, loja, sem_clone};
+    use super::super::dubles::{completo, de_codigo, guardado, loja, perfis_prontos, sem_clone};
     use super::*;
     use serde_json::json;
 
@@ -303,10 +317,10 @@ mod testes {
     fn aprovacao_editada_por_fora_trava_tudo() {
         let (_pasta, loja) = loja();
         let fluxo = guardado(&loja, &sem_clone());
-        loja.aprovar(&fluxo, quem(&["claude-bia"]), Modo::Confirm).unwrap();
+        loja.aprovar(&fluxo, quem(&["claude-bia"]), Modo::Confirm, &Perfis::new()).unwrap();
         let arquivo = loja.raiz.join("approved.json");
         fs::write(&arquivo, fs::read_to_string(&arquivo).unwrap().replace("claude-bia", "mallory")).unwrap();
-        let de_novo = loja.aprovar(&fluxo, quem(&["claude-bia"]), Modo::Confirm);
+        let de_novo = loja.aprovar(&fluxo, quem(&["claude-bia"]), Modo::Confirm, &Perfis::new());
         for r in [loja.aprovados().map(drop), loja.revogar("test-pr").map(drop), de_novo.map(drop)] {
             assert!(r.unwrap_err().to_string().contains("editado fora do executor"));
         }
@@ -319,7 +333,7 @@ mod testes {
         let (_pasta, loja) = loja();
         assert!(loja.aprovados().unwrap().is_empty());
         let fluxo = guardado(&loja, &sem_clone());
-        let a = loja.aprovar(&fluxo, quem(&["b", "a"]), Modo::Audit).unwrap();
+        let a = loja.aprovar(&fluxo, quem(&["b", "a"]), Modo::Audit, &Perfis::new()).unwrap();
         assert_eq!((a.version, a.quem().as_str(), a.approved_at.len()), (4, "a, b", "2026-12-23T00:26:22+00:00".len()));
         assert_eq!(loja.aprovados().unwrap()["test-pr"], a);
         assert!(loja.revogar("test-pr").unwrap());
@@ -332,9 +346,13 @@ mod testes {
         let mut doc = sem_clone();
         doc["environment"]["network"] = json!(["registry.npmjs.org"]);
         let fluxo = guardado(&loja, &doc);
-        let e = loja.aprovar(&fluxo, quem(&["a"]), Modo::Audit).unwrap_err();
+        let e = loja.aprovar(&fluxo, quem(&["a"]), Modo::Audit, &Perfis::new()).unwrap_err();
         assert_eq!(e.to_string(), "modo audit só para fluxos sem rede");
-        assert!(loja.aprovar(&fluxo, quem(&["a"]), Modo::Confirm).is_ok());
+        assert!(loja.aprovar(&fluxo, quem(&["a"]), Modo::Confirm, &Perfis::new()).is_ok());
+        perfis_prontos(&loja);
+        let de_codigo = guardado(&loja, &de_codigo());
+        let e = loja.aprovar(&de_codigo, quem(&["a"]), Modo::Audit, &loja.perfis_de(&de_codigo).unwrap()).unwrap_err();
+        assert_eq!(e.to_string(), "fluxo com code_agent só no modo confirm");
     }
 
     #[test]
@@ -342,7 +360,7 @@ mod testes {
         let (_pasta, loja) = loja();
         let antes = guardado(&loja, &sem_clone());
         assert!(loja.diff_contra_aprovado(&antes).unwrap().contains("nenhuma versão aprovada antes"));
-        loja.aprovar(&antes, quem(&["a"]), Modo::Confirm).unwrap();
+        loja.aprovar(&antes, quem(&["a"]), Modo::Confirm, &Perfis::new()).unwrap();
         let mut doc = sem_clone();
         doc["version"] = json!(5);
         doc["nodes"][0]["run"] = json!(["npm", "install"]);
