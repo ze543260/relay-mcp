@@ -4,7 +4,7 @@
  * que roda de novo ao publicar; aqui só pegamos o grosso enquanto se edita.
  */
 
-export const TIPOS_NO = ["clone", "worktree", "run", "serve", "agent", "agent_step", "code_agent", "if", "switch", "for_each", "repeat_until",
+export const TIPOS_NO = ["clone", "worktree", "run", "serve", "agent", "agent_step", "code_agent", "push_branch", "if", "switch", "for_each", "repeat_until",
   "approval", "fail", "end"] as const;
 export type TipoNo = (typeof TIPOS_NO)[number];
 
@@ -201,7 +201,7 @@ export function simular(nos: No[], escolhas: Escolhas): Caminho {
 /** Rótulos da interface; o arquivo continua em inglês. */
 export const ROTULOS: Record<TipoNo, string> = {
   clone: "Clonar", run: "Rodar", serve: "Servir", agent: "Agente", agent_step: "Pedir a outro agente",
-  worktree: "Preparar código", code_agent: "Agente de código",
+  worktree: "Preparar código", code_agent: "Agente de código", push_branch: "Subir branch",
   if: "Se", switch: "Escolher", for_each: "Para cada", repeat_until: "Repetir até", approval: "Aprovação",
   fail: "Falhar", end: "Fim",
 };
@@ -237,6 +237,7 @@ export function resumoNo(no: No): string {
     const c = v as { profile?: string; prompt?: string };
     return `${c.profile}: ${c.prompt}`;
   }
+  if (tipo === "push_branch" && typeof v === "object" && !Array.isArray(v)) return String(v.message ?? "");
   if (tipo === "end" || tipo === "approval") return "";
   return typeof v === "string" ? v : JSON.stringify(v);
 }
@@ -251,6 +252,7 @@ export function noNovo(tipo: TipoNo, id: string): No {
     agent: { agent: "Descreva a tarefa do agente." },
     agent_step: { agent_step: { agent: "claude-x", workflow: "nome-do-fluxo", version: 1, expect_sha256: "0".repeat(64), timeout: "10m" } },
     code_agent: { code_agent: { profile: "reviewer", access: "read", prompt: "Descreva a tarefa do agente.", context: ["diff"] } },
+    push_branch: { push_branch: { message: "{task_title}" } },
     if: { if: "passo.exit_code == 0" },
     switch: { switch: "passo.saida", cases: {} },
     for_each: { for_each: { item: "item", in: "params.lista", max: 5 } },

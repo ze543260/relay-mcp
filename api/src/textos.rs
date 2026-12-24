@@ -4,27 +4,14 @@ use std::io;
 use std::sync::LazyLock;
 
 use regex::Regex;
+pub use relay_fluxos::tem_credencial;
 use serde::Serialize;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
-/// Padrões de credencial (estilo gitleaks). Barrar na entrada evita vazamento por engano.
-static CREDENCIAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}",
-        r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{10,}",
-        r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
-    ))
-    .expect("regex de credencial")
-});
 static PALAVRA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").expect("regex de palavra"));
 static ACENTO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Mn}+").expect("regex de acento"));
 static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([\\`*_~\[\]<>|#])").expect("regex de markdown"));
-
-pub fn tem_credencial(texto: &str) -> bool {
-    CREDENCIAL.is_match(texto)
-}
 
 /// Espaços repetidos (e quebras de linha) viram um só; sem espaço nas pontas.
 pub fn colapsar(texto: &str) -> String {

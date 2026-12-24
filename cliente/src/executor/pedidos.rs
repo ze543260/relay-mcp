@@ -83,7 +83,11 @@ fn resumo(p: &Pedido, c: &Conferido, tarefa: Option<&Tarefa>) -> String {
         texto += &format!("\n   perfil {nome}: {}", perfil.modelo);
     }
     if c.fluxo.escreve() {
-        texto += "\n   edita código: o resultado é um diff nesta máquina, nada é enviado";
+        texto += if c.fluxo.sobe_branch() {
+            "\n   edita código e SOBE uma branch nova no repositório"
+        } else {
+            "\n   edita código: o resultado é um diff nesta máquina, nada é enviado"
+        };
     }
     if let Some(t) = tarefa {
         texto += &format!("\n   tarefa #{}: {}", t.id, t.to_string().replace('\n', "\n   │ "));
@@ -157,15 +161,19 @@ where
             return Err(e);
         }
     };
-    let resposta = match &r.reason {
+    let subiu = r.pushed.as_ref().map(|s| format!(" · branch `{}` em {}", s.branch, s.repo)).unwrap_or_default();
+    let mut resposta = match &r.reason {
         None => json!({
-            "estado": "concluido", "motivo": format!("{} passos em {:.1} s", r.steps, r.duration_s),
+            "estado": "concluido", "motivo": format!("{} passos em {:.1} s{subiu}", r.steps, r.duration_s),
             "resultado": { "outputs": r.outputs, "sha256": r.sha256, "run_id": r.run_id, "report": comeco(&r.report, 8_000) },
         }),
         Some(motivo) => json!({
-            "estado": "falhou", "motivo": comeco(motivo, 400), "resultado": { "sha256": r.sha256, "run_id": r.run_id },
+            "estado": "falhou", "motivo": format!("{}{subiu}", comeco(motivo, 300)), "resultado": { "sha256": r.sha256, "run_id": r.run_id },
         }),
     };
+    if let Some(s) = &r.pushed {
+        resposta["resultado"]["pushed"] = json!(s);
+    }
     responder(resposta).await?;
     Ok(Some(r))
 }
@@ -397,7 +405,7 @@ mod testes {
     #[tokio::test]
     async fn dono_confirma_vendo_a_tarefa_e_os_perfis() {
         let ((_pasta, loja), falso) = (loja(), RelayFalso::no_ar());
-        loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing").unwrap();
+        loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing", true).unwrap();
         perfis_prontos(&loja);
         aprovar(&loja, &de_codigo(), Modo::Confirm);
         let ana = falso.de("claude-ana");
@@ -433,6 +441,37 @@ mod testes {
         loja.salvar_perfil("reviewer", "haiku", "Revise.", Default::default()).unwrap();
         assert!(atender(&loja, &ana, &p, super::super::dubles::meios(&SandboxFalso::default())).await.unwrap().is_none());
         assert!(falso.pedido(1)["motivo"].as_str().unwrap().contains("`reviewer` mudou depois da aprovação"));
+    }
+
+    #[tokio::test]
+    async fn quem_pediu_fica_sabendo_da_branch() {
+        let ((_pasta, loja), falso) = (loja(), RelayFalso::no_ar());
+        loja.adicionar_repo("joao/landing", "https://127.0.0.1:1/joao/landing", true).unwrap();
+        perfis_prontos(&loja);
+        let mut doc = de_codigo();
+        doc["nodes"] = json!([
+            { "id": "pasta", "worktree": "{repo}", "next": "faz" },
+            { "id": "faz", "code_agent": { "profile": "planner", "access": "write", "prompt": "Faça." }, "next": "sobe" },
+            { "id": "sobe", "push_branch": { "message": "Ajuste" }, "next": "fim" },
+            { "id": "fim", "end": true },
+        ]);
+        aprovar(&loja, &doc, Modo::Confirm);
+        falso.pedidos.lock().unwrap().push(novo(1, "claude-bia", json!({})));
+        let p = pedido(json!({ "nome": "revisar-codigo", "versao": 1, "params": { "repo": "joao/landing", "pr": 7 } }));
+        let responde = async {
+            while !loja.confirmacao(1, "pending").exists() {
+                tokio::time::sleep(PAUSA).await;
+            }
+            let texto = fs::read_to_string(loja.confirmacao(1, "pending")).unwrap();
+            assert!(texto.contains("SOBE uma branch nova"), "{texto}");
+            super::super::responder(&loja, 1, "yes").unwrap();
+        };
+        let ana = falso.de("claude-ana");
+        let (r, ()) = tokio::join!(atender(&loja, &ana, &p, meios(&SandboxFalso::default())), responde);
+        let subiu = r.unwrap().unwrap().pushed.unwrap();
+        let resposta = falso.pedido(1);
+        assert_eq!(resposta["resultado"]["pushed"], json!(subiu));
+        assert!(resposta["motivo"].as_str().unwrap().ends_with(&format!(" · branch `{}` em joao/landing", subiu.branch)));
     }
 
     /// Dois executores: a Ana roda `ship`, que pede `review-ux` à Bia.

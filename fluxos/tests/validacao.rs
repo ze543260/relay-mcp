@@ -236,3 +236,36 @@ fn contexto_do_agente_de_codigo_e_uma_lista_fechada() {
     sem_pasta["nodes"][0] = json!({ "id": "pasta", "clone": "{repo}", "next": "testes" });
     recusa(sem_pasta, "worktree_faltando");
 }
+
+#[test]
+fn so_sobe_branch_quem_edita() {
+    let com_push = |acesso: &str, no: Value| {
+        let mut doc = com_agente("access", json!(acesso));
+        doc["nodes"][2]["code_agent"]["context"] = json!([]);
+        doc["nodes"][3]["next"] = json!("sobe");
+        doc["nodes"].as_array_mut().unwrap().push(trocar(trocar(no, "id", json!("sobe")), "next", json!("fim")));
+        doc
+    };
+    let push = |mensagem: &str| json!({ "push_branch": { "message": mensagem } });
+    let f = aceita(com_push("write", push("{task_title} (PR {pr})")));
+    assert!(f.sobe_branch() && f.le_a_tarefa(), "o título vem da tarefa");
+    assert!(!aceita(com_push("write", push("Ajuste"))).le_a_tarefa());
+    recusa(com_push("read", push("Ajuste")), "nada_para_subir");
+    recusa(com_push("write", push("{branch}")), "molde_inexistente");
+    // A branch, a força e o resto não são do fluxo.
+    recusa(com_push("write", json!({ "push_branch": { "message": "a", "branch": "main" } })), "chave_desconhecida");
+    recusa(com_push("write", json!({ "push_branch": "a" })), "formato_invalido");
+    // Fora da mensagem do commit, o título da tarefa não existe: não vira argumento de comando.
+    recusa(com_no("install", "run", json!(["echo", "{task_title}"])), "molde_inexistente");
+    let mut reservado = com_push("write", push("a"));
+    reservado["params"]["task_title"] = json!({ "type": "boolean" });
+    recusa(reservado, "params_invalidos");
+}
+
+#[test]
+fn exemplo_da_documentacao_e_valido() {
+    let f = aceita(relay_fluxos::ler_fluxo(include_str!("../../docs/exemplos/implementar-tarefa.json")).unwrap());
+    let perfis: Vec<&str> = f.perfis().into_iter().collect();
+    assert_eq!(perfis, ["implementer", "planner", "reviewer-architecture", "reviewer-functional"]);
+    assert!(f.escreve() && f.sobe_branch() && f.le_a_tarefa());
+}

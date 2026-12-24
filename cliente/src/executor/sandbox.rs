@@ -10,8 +10,9 @@ use std::{fs, io};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
+use super::entrega::{subir, Envio};
 use super::escrita::{diff_desde, enviar, ENVIADO};
-use super::{comeco, escrita, fim};
+use super::{comeco, escrita, fim, Recusa};
 use crate::relay::env;
 
 /// Quanto da saída de um comando se guarda, em caracteres.
@@ -43,6 +44,8 @@ pub trait Sandbox {
     async fn atualizar(&self, pasta: &Path, arvore: &mut Arvore) -> io::Result<()>;
     /// Grava o que a IA mudou sobre o commit. `false`: nada.
     async fn entregar(&self, pasta: &Path, arvore: &Arvore, destino: &Path) -> io::Result<bool>;
+    /// Faz o commit das edições e sobe numa branch nova. Devolve o commit.
+    async fn subir(&self, pasta: &Path, arvore: &Arvore, envio: &Envio<'_>) -> Result<String, Recusa>;
     /// O container de pé, para a ferramenta `sandbox_run`.
     fn container(&self) -> Option<&str>;
 }
@@ -148,6 +151,10 @@ impl Sandbox for Docker {
         escrita::entregar(pasta, &arvore.commit, destino).await
     }
 
+    async fn subir(&self, pasta: &Path, arvore: &Arvore, envio: &Envio<'_>) -> Result<String, Recusa> {
+        subir(pasta, arvore, envio, "never").await
+    }
+
     fn container(&self) -> Option<&str> {
         self.container.as_deref()
     }
@@ -223,7 +230,7 @@ pub async fn git(args: &[&str], pasta: &Path, arquivo: &str) -> io::Result<Strin
 ///   nenhum outro arquivo da máquina.
 ///
 /// O `.git` fica em `repo`, fora das duas.
-async fn preparar_arvore(url: &str, git_ref: Option<&str>, pasta: &Path, arquivo: &str) -> io::Result<Arvore> {
+pub async fn preparar_arvore(url: &str, git_ref: Option<&str>, pasta: &Path, arquivo: &str) -> io::Result<Arvore> {
     let (repo, oficina) = (pasta.join("repo"), pasta.join("clone"));
     apagar(&repo)?;
     fs::create_dir(&repo)?;

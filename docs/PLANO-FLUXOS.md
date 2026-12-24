@@ -322,7 +322,7 @@ Ainda falta:
 
 ## 14. Agentes que leem e editam código (`code_agent`)
 
-Fases 1 e 2 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa, implementar, testar e revisar, com um modelo por etapa. O resultado é um **diff na máquina do dono**: nada sobe. O `push_branch` é da fase 3 e ainda não existe.
+Fases 1 a 3 da proposta "fluxos do relay que escrevem código" (artefato #14 da sala `geral`): planejar uma tarefa, implementar, testar e revisar, com um modelo por etapa. O resultado é um **diff na máquina do dono** e, se o fluxo tiver `push_branch`, uma branch nova para uma pessoa revisar. Exemplo completo: [exemplos/implementar-tarefa.json](exemplos/implementar-tarefa.json).
 
 ### 14.1 Os nós
 
@@ -330,6 +330,7 @@ Fases 1 e 2 da proposta "fluxos do relay que escrevem código" (artefato #14 da 
 |---|---|
 | `worktree: "{repo}"` | Baixa um repositório da lista local. Com `ref` (ex.: `pull/{pr}/head`), a base é o ponto em que ela saiu da branch padrão; sem `ref`, é a própria branch padrão, e o diff fica vazio |
 | `code_agent` | Abre o Claude Code do dono sobre essa árvore, com um perfil local. `access: read` só lê; `write` também edita e roda comandos no container. Precisa de um `worktree` antes |
+| `push_branch: {"message": "{task_title}"}` | O executor faz o commit do que foi editado e sobe uma branch nova (14.3) |
 
 ```json
 {"id": "revisao",
@@ -348,7 +349,17 @@ Fases 1 e 2 da proposta "fluxos do relay que escrevem código" (artefato #14 da 
 - Um segundo `worktree` depois de um passo que edita falha, porque jogaria o trabalho fora.
 - A imagem do container precisa ter `cp` e `rm`.
 
-### 14.3 Perfis, na máquina do dono
+### 14.3 `push_branch`
+
+O dono libera cada repositório: `relay executor repo joao/landing https://github.com/joao/landing --push`. Cadastrar de novo sem `--push` tira a permissão. Sem ela, o fluxo para no `worktree`, antes de gastar com a IA.
+
+- **Nome**: `relay/<fluxo>/<tarefa>-<id da execução>`. O fluxo só escolhe a mensagem do commit, onde `{task_title}` é o título da tarefa. O autor é o do git do dono.
+- **Só branch nova**: se já existe uma com o nome, o push é recusado pelo servidor do git, mesmo que fosse só avançar. Não abre PR, não faz merge, não envia tag. Uma por execução.
+- **Travas**, conferidas antes de subir: até 200 arquivos e 5 MB; nenhum arquivo ou nome com cara de credencial (a regra do relay); nenhum link, submódulo ou arquivo de Git LFS; nenhum caminho sensível, nem para apagar (`.github/`, outros CIs, `.gitattributes`, `.gitmodules`, `.env`, `.npmrc`, `.claude/`, `.vscode/`…; a lista está em `cliente/src/executor/entrega.rs`). Barrado, o fluxo falha e o diff continua na máquina do dono.
+
+**Atenção ao CI**: se o do repositório roda em push de qualquer branch, ele vai rodar código escrito pela IA, com os segredos do CI, antes de alguém revisar. Limite o CI a PRs e à branch principal, ou deixe `relay/**` de fora.
+
+### 14.4 Perfis, na máquina do dono
 
 ```bash
 relay executor pasta vault-arquitetura ~/vaults/arquitetura
@@ -361,7 +372,7 @@ O hash do perfil (modelo, instruções e caminho das pastas) entra na aprovaçã
 
 O `code_agent` usa a conta em que o Claude Code entrou ou, se definidas, `CLAUDE_CODE_OAUTH_TOKEN` ou `ANTHROPIC_API_KEY`.
 
-### 14.4 Segurança
+### 14.5 Segurança
 
 Este passo é a exceção à regra de que nada roda no host além do `git fetch`. O que a limita:
 
@@ -371,6 +382,7 @@ Este passo é a exceção à regra de que nada roda no host além do `git fetch`
 - **Pastas do perfil**: a pasta do usuário e a loja do executor são recusadas, e um link que saia da pasta recusa o fluxo.
 - **Tarefa congelada**: lida uma vez, mostrada ao dono na confirmação e gravada na auditoria.
 - **Só o dono pede**, sempre no modo `confirm`.
+- **O que continua em risco**: a IA pode escrever código ruim ou malicioso que passe nos revisores. Por isso o fluxo para na branch, e uma pessoa revisa o PR.
 - **Gasto**: `RELAY_EXEC_GASTO_MAX` dólares por execução (padrão 10). O custo de cada passo fica na auditoria; chamada sem resposta conta como o máximo que podia gastar.
 
 O confinamento das ferramentas é do Claude Code, não nosso. Antes de aprovar o primeiro fluxo com `code_agent`, e a cada atualização dele, rode os testes que conferem isso com o programa de verdade (gastam alguns centavos):

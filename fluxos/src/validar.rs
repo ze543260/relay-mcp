@@ -30,7 +30,7 @@ regex!(HOST, r"^[a-z0-9.-]{1,253}$");
 regex!(REF_DE_SAIDA, r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$");
 
 /// Chave de cada tipo de nó e o que mais ele aceita, além das comuns.
-const TIPOS: [(&str, &[&str]); 14] = [
+const TIPOS: [(&str, &[&str]); 15] = [
     ("clone", &["ref"]),
     ("worktree", &["ref"]),
     ("run", &[]),
@@ -38,6 +38,7 @@ const TIPOS: [(&str, &[&str]); 14] = [
     ("agent", &[]),
     ("agent_step", &[]),
     ("code_agent", &[]),
+    ("push_branch", &[]),
     ("if", &["then", "else"]),
     ("switch", &["cases", "default"]),
     ("for_each", &["body", "after"]),
@@ -56,6 +57,8 @@ const EM_PORTUGUES: [(&str, &str); 26] = [
     ("repetir_ate", "repeat_until"), ("aprovar", "approval"), ("falhar", "fail"), ("terminar", "end"), ("proximo", "next"),
     ("saidas", "outputs"), ("tentar_de_novo", "retry"), ("corpo", "body"), ("depois", "after"),
 ];
+/// Molde que só a mensagem do `push_branch` tem: o título da tarefa ligada ao pedido.
+pub const TITULO_DA_TAREFA: &str = "task_title";
 const LIMITE_NUMERO: i64 = 1_000_000_000;
 
 /// Fluxo validado, já em forma de grafo (o formato linear `steps` vira nós).
@@ -138,6 +141,8 @@ pub enum Tipo {
     Agent(String),
     AgentStep(PassoRemoto),
     CodeAgent(PassoDeCodigo),
+    /// Mensagem do commit. A branch é sempre nova, com nome dado pelo executor.
+    PushBranch(String),
     If { cond: Condicao, then: String, senao: String },
     /// `sobre`: referência `no.saida` a uma saída choice.
     Switch { sobre: String, cases: BTreeMap<String, String>, default: String },
@@ -206,9 +211,15 @@ impl Fluxo {
         self.passos_de_codigo().any(|p| p.escreve)
     }
 
+    /// Se algum passo sobe uma branch.
+    pub fn sobe_branch(&self) -> bool {
+        self.nos.values().any(|n| matches!(n.tipo, Tipo::PushBranch(_)))
+    }
+
     /// Se algum passo lê a tarefa ligada ao pedido.
     pub fn le_a_tarefa(&self) -> bool {
         self.passos_de_codigo().any(|p| p.context.contains(&Fonte::Tarefa))
+            || self.nos.values().any(|n| matches!(n.tipo, Tipo::PushBranch(_)) && moldes(&n.tipo).contains(TITULO_DA_TAREFA))
     }
 }
 
@@ -222,6 +233,7 @@ impl Tipo {
             Self::Agent(_) => "agent",
             Self::AgentStep(_) => "agent_step",
             Self::CodeAgent(_) => "code_agent",
+            Self::PushBranch(_) => "push_branch",
             Self::If { .. } => "if",
             Self::Switch { .. } => "switch",
             Self::ForEach { .. } => "for_each",
@@ -569,6 +581,10 @@ fn tipo_do_no(nome: &str, no: &Objeto, params: &BTreeMap<String, Param>, onde: &
         "agent" => Tipo::Agent(molde(valor, &format!("{onde}.agent"))?),
         "agent_step" => Tipo::AgentStep(passo_remoto(valor.unwrap_or(&Value::Null), onde)?),
         "code_agent" => Tipo::CodeAgent(passo_de_codigo(valor.unwrap_or(&Value::Null), onde)?),
+        "push_branch" => {
+            let p = objeto(valor, &[&["message"]], &format!("{onde}.push_branch"))?;
+            Tipo::PushBranch(molde(p.get("message"), &format!("{onde}.push_branch.message"))?)
+        }
         "if" => {
             let cond = Condicao::analisar(valor.unwrap_or(&Value::Null))?;
             match (seta(no, "then", onde)?, seta(no, "else", onde)?) {
@@ -876,8 +892,17 @@ impl<'a> Grafo<'a> {
             if let Tipo::CodeAgent(passo) = &no.tipo {
                 self.contexto_de_codigo(nid, passo)?;
             }
+            let sobe = matches!(no.tipo, Tipo::PushBranch(_));
+            if sobe && !self.nos.values().any(|n| matches!(&n.tipo, Tipo::CodeAgent(p) if p.escreve)) {
+                let detalhe = format!("Nó `{nid}`: `push_branch` precisa de um `code_agent` com `access: write` no fluxo.");
+                return Err(erro("nada_para_subir", detalhe));
+            }
+            let declarado = |m: &str| self.params.contains_key(m) || itens.contains(m);
+            if sobe && declarado(TITULO_DA_TAREFA) {
+                return Err(erro("params_invalidos", format!("`{TITULO_DA_TAREFA}` é reservado em fluxo com `push_branch`.")));
+            }
             let falta: Vec<&str> =
-                moldes(&no.tipo).into_iter().filter(|m| !self.params.contains_key(*m) && !itens.contains(m)).collect();
+                moldes(&no.tipo).into_iter().filter(|m| !declarado(m) && !(sobe && *m == TITULO_DA_TAREFA)).collect();
             if !falta.is_empty() {
                 let detalhe = format!("Nó `{nid}`: {{{}}} não é parâmetro nem item de laço.", falta.join(", "));
                 return Err(erro("molde_inexistente", detalhe));
@@ -951,7 +976,7 @@ fn moldes(tipo: &Tipo) -> BTreeSet<&str> {
     let textos: Vec<&str> = match tipo {
         Tipo::Clone { repo, git_ref } | Tipo::Worktree { repo, git_ref } => [Some(repo), git_ref.as_ref()].into_iter().flatten().map(String::as_str).collect(),
         Tipo::Run(args) | Tipo::Serve { command: args, .. } => args.iter().map(String::as_str).collect(),
-        Tipo::Agent(t) | Tipo::Fail(t) | Tipo::CodeAgent(PassoDeCodigo { prompt: t, .. }) => vec![t],
+        Tipo::Agent(t) | Tipo::Fail(t) | Tipo::PushBranch(t) | Tipo::CodeAgent(PassoDeCodigo { prompt: t, .. }) => vec![t],
         Tipo::AgentStep(p) => p.params.values().filter_map(Value::as_str).collect(),
         _ => Vec::new(),
     };

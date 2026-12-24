@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 
 use super::agente::Agente;
 use super::codigo::{Leitura, Resposta};
+use super::entrega::Envio;
 use super::loja::Loja;
 use super::maquina::{Meios, Tarefa};
 use super::pares::Pares;
@@ -76,6 +77,11 @@ impl Sandbox for SandboxFalso {
     async fn entregar(&self, _pasta: &Path, _arvore: &Arvore, _destino: &Path) -> io::Result<bool> {
         self.anotar("entrega");
         Ok(true)
+    }
+
+    async fn subir(&self, _pasta: &Path, _arvore: &Arvore, envio: &Envio<'_>) -> Result<String, Recusa> {
+        self.anotar(format!("sobe {}: {}", envio.branch, envio.mensagem));
+        Ok("c2".into())
     }
 
     fn container(&self) -> Option<&str> {

@@ -7,6 +7,7 @@ mod agente;
 mod codigo;
 #[cfg(test)]
 mod dubles;
+mod entrega;
 mod escrita;
 mod ferramenta;
 mod loja;
@@ -86,6 +87,9 @@ pub enum Comando {
         nome: String,
         /// https://…
         url: String,
+        /// Deixa fluxos aprovados subirem branches novas nele; sem isto, tira a permissão
+        #[arg(long)]
+        push: bool,
     },
     /// Cria ou troca um perfil do passo `code_agent`; os fluxos que o usam pedem nova aprovação
     Perfil {
@@ -212,7 +216,13 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
                 println!("{}@{}  {:7}  {}…  {}", a.name, a.version, a.mode.nome(), comeco(&a.sha256, 12), a.quem());
             }
         }
-        Comando::Repo { nome, url } => loja.adicionar_repo(&nome, &url)?,
+        Comando::Repo { nome, url, push } => {
+            loja.adicionar_repo(&nome, &url, push)?;
+            if push {
+                println!("{nome} pode receber branches `relay/…`. Se o CI dele roda em qualquer branch, vai rodar código escrito pela IA");
+                println!("com os segredos do CI, antes de alguém revisar: limite o CI ou proteja os segredos.");
+            }
+        }
         Comando::Perfil { nome, modelo, instrucoes, ler } => {
             let texto = fs::read_to_string(&instrucoes).map_err(|e| recusa(format!("{}: {e}", instrucoes.display())))?;
             loja.salvar_perfil(&nome, &modelo, &texto, nomes(&ler))?;
@@ -231,7 +241,7 @@ async fn fazer(comando: Comando) -> Result<(), Recusa> {
             let meios = Meios { sandbox: Docker::do_ambiente(), agente: Claude::do_ambiente()?, pares: PeloRelay(relay), dono };
             let r = executar(&loja, ordem, meios).await?;
             let resumo = json!({
-                "result": r.result, "reason": r.reason, "steps": r.steps, "outputs": r.outputs, "audit_file": r.audit_file, "diff_file": r.diff_file,
+                "result": r.result, "reason": r.reason, "steps": r.steps, "outputs": r.outputs, "audit_file": r.audit_file, "diff_file": r.diff_file, "pushed": r.pushed,
             });
             println!("{resumo:#}");
         }
@@ -282,8 +292,9 @@ fn revisar(loja: &Loja, fluxo: &Fluxo, perfis: &Result<Perfis, Recusa>) -> Resul
             format!("\n--- perfil {nome} ({}) ---\n{pastas}{}\n", p.modelo, p.instrucoes.trim_end())
         }).collect(),
     };
+    let sobe = if fluxo.sobe_branch() { "\nSOBE uma branch nova no repositório, em nome do seu git" } else { "" };
     let texto = format!(
-        "{}\n--- diff contra o aprovado ---\n{}{perfis}\npior caso: {} passos · rede: {rede} · sha256 {}",
+        "{}\n--- diff contra o aprovado ---\n{}{perfis}\npior caso: {} passos · rede: {rede} · sha256 {}{sobe}",
         bonito(fluxo), loja.diff_contra_aprovado(fluxo)?, fluxo.pior_caso, fluxo.sha256,
     );
     // Quem lê pode fechar o cano antes do fim (`mostrar … | head`): não é erro.

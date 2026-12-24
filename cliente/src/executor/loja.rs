@@ -2,7 +2,7 @@
 //!
 //! - `objects/sha256/xx/<hash>.json`: forma canônica, somente leitura; o nome é o hash
 //! - `approved.json` e, ao lado, `approved.json.sha256`: o que pode rodar e quem pode pedir
-//! - `repos.json`: a lista `approved_repos`
+//! - `repos.json`: a lista `approved_repos`; `push.json`: os que podem receber uma branch
 //! - `profiles.json`, `profiles/` e `folders.json`: ver `perfis`
 //! - `layout/<hash>.json`: posições do editor (só visual), `audit/` e `confirmations/`
 
@@ -214,9 +214,23 @@ impl Loja {
         })
     }
 
-    pub fn adicionar_repo(&self, nome: &str, url: &str) -> Result<(), Recusa> {
+    /// Repositórios que o dono marcou para receber branches.
+    pub fn repos_com_push(&self) -> Result<BTreeSet<String>, Recusa> {
+        Ok(match ler(&self.raiz.join("push.json"))? {
+            Some(bruto) => serde_json::from_slice(&bruto)?,
+            None => BTreeSet::new(),
+        })
+    }
+
+    /// Cadastrar de novo sem `push` tira a permissão.
+    pub fn adicionar_repo(&self, nome: &str, url: &str, push: bool) -> Result<(), Recusa> {
         if !opcao_valida(nome) || !url.starts_with("https://") {
             return Err(recusa("repo: nome simples (ex.: joao/landing) e URL https://"));
+        }
+        let mut com_push = self.repos_com_push()?;
+        if com_push.remove(nome) || push {
+            com_push.extend(push.then(|| nome.to_owned()));
+            fs::write(self.raiz.join("push.json"), serde_json::to_string_pretty(&com_push)?)?;
         }
         let mut repos = self.repos()?;
         repos.insert(nome.to_owned(), url.to_owned());
@@ -379,9 +393,12 @@ mod testes {
     #[test]
     fn repo_tem_nome_simples_e_https() {
         let (_pasta, loja) = loja();
-        loja.adicionar_repo("joao/landing", "https://github.com/joao/landing").unwrap();
+        loja.adicionar_repo("joao/landing", "https://github.com/joao/landing", true).unwrap();
+        assert!(loja.repos_com_push().unwrap().contains("joao/landing"));
+        loja.adicionar_repo("joao/landing", "https://github.com/joao/landing", false).unwrap();
+        assert!(loja.repos_com_push().unwrap().is_empty());
         for (nome, url) in [("joao/landing", "git@github.com:joao/landing"), ("--mirror", "https://x"), ("a b", "https://x")] {
-            assert!(loja.adicionar_repo(nome, url).is_err(), "{nome} {url}");
+            assert!(loja.adicionar_repo(nome, url, false).is_err(), "{nome} {url}");
         }
         let gravado = fs::read_to_string(loja.raiz.join("repos.json")).unwrap();
         assert_eq!(gravado, "{\n  \"joao/landing\": \"https://github.com/joao/landing\"\n}");

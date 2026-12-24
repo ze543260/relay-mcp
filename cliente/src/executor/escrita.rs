@@ -19,7 +19,7 @@ const COMANDOS: &str = "comandos.jsonl";
 const COMANDOS_MAX: usize = 100;
 
 /// A árvore do git com tudo o que está na cópia editada, inclusive o que o `.gitignore` esconderia do dono.
-async fn fotografar(pasta: &Path) -> io::Result<String> {
+pub async fn fotografar(pasta: &Path) -> io::Result<String> {
     let repo = pasta.join("repo");
     let arvore = format!("--work-tree={}", pasta.join("leitura").display());
     git(&["--git-dir=.git", &arvore, "-c", "core.symlinks=false", "add", "-A", "-f", "."], &repo, "never").await?;

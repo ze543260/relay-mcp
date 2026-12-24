@@ -6,6 +6,7 @@
 //! e booleanos, isso coincide com o JCS (RFC 8785). O SHA-256 dela é a identidade do fluxo aprovado: não pode mudar.
 
 mod condicao;
+mod credencial;
 mod pedido;
 mod validar;
 
@@ -15,9 +16,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub use condicao::{Condicao, Contexto};
+pub use credencial::tem_credencial;
 pub use pedido::{preencher, preencher_valor, validar_cadeia, validar_parametros, validar_saidas_recebidas};
 pub use validar::{
-    validar, Ambiente, Fluxo, Fonte, Limites, No, Opcoes, Param, PassoDeCodigo, PassoRemoto, Retry, Saida, Tipo,
+    validar, Ambiente, Fluxo, Fonte, Limites, No, Opcoes, Param, PassoDeCodigo, PassoRemoto, Retry, Saida, Tipo, TITULO_DA_TAREFA,
 };
 
 /// Tamanho máximo do fluxo em JSON.
