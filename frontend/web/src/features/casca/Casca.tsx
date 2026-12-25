@@ -98,6 +98,7 @@ export function Casca() {
   // Resultado do Ctrl+K: vai para o canal certo e abre a seção ou o painel do item.
   const aoIr = (d: Destino) => {
     if (d.tipo === "pessoa") return abrirPerfil(d.nome);
+    if (d.tipo === "busca") return void navegar({ to: "/procurar", search: { q: d.q } });
     const search = d.tipo === "mensagem" ? { msg: d.id }
       : d.tipo === "tarefa" ? { aba: "quadro" as const, tarefa: d.id }
       : d.tipo === "artefato" ? { aba: "artefatos" as const, artefato: d.id }

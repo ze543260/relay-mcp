@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import { HouseIcon, PlusIcon, SearchIcon, SquareCheckIcon, UsersIcon } from "lucide-react";
+import { BellIcon, BookOpenIcon, HouseIcon, PlusIcon, SearchIcon, SquareCheckIcon, UsersIcon } from "lucide-react";
 import { useContext, type ReactNode } from "react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarRail } from "@/components/ui/sidebar";
 import { useAgentes } from "@/features/agentes/useAgentes";
@@ -75,6 +75,8 @@ export function BarraLateral() {
   const emInicio = caminho === "/" && ver !== "tarefas";
   const emTarefas = caminho === "/" && ver === "tarefas";
   const emPessoas = caminho === "/gerir" && ver !== "canais";
+  const emAtividade = caminho === "/atividade";
+  const emPaginas = caminho === "/paginas";
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader className="px-3 pt-3.5 pb-2 group-data-[collapsible=icon]:px-2"><SeletorEspaco /></SidebarHeader>
@@ -88,6 +90,12 @@ export function BarraLateral() {
             <SearchIcon aria-hidden className={icone} />{texto(textos.paleta.abrir)}
             <kbd className="font-mono text-[11px] opacity-0 transition-opacity group-hover/buscar:opacity-100 group-focus-visible/buscar:opacity-100 group-data-[collapsible=icon]:hidden">{textos.paleta.atalho}</kbd>
           </button>
+          <Link to="/atividade" search={{}} title={t.atividade} aria-current={emAtividade ? "page" : undefined} className={classe(emAtividade)}>
+            <BellIcon aria-hidden className={icone} />{texto(t.atividade)}
+          </Link>
+          <Link to="/paginas" search={{}} title={t.paginas} aria-current={emPaginas ? "page" : undefined} className={classe(emPaginas)}>
+            <BookOpenIcon aria-hidden className={icone} />{texto(t.paginas)}
+          </Link>
           <Link to="/" search={{ ver: "tarefas" }} title={t.tarefas} aria-current={emTarefas ? "page" : undefined} className={classe(emTarefas)}>
             <SquareCheckIcon aria-hidden className={icone} />{texto(t.tarefas)}
           </Link>

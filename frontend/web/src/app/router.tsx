@@ -4,6 +4,7 @@ import { lazy, Suspense, type JSX } from "react";
 import { Casca } from "@/features/casca/Casca";
 import { RotaInicio } from "./rotas/RotaInicio";
 import { RotaSala } from "./rotas/RotaSala";
+import { ehFiltro, type FiltroAtividade } from "@/features/atividade/atividade";
 
 // Login (zod, RHF) e /config (tabela, diálogos) só carregam quando abertos.
 const preguicoso = (carregar: () => Promise<{ default: () => JSX.Element }>) => {
@@ -17,6 +18,9 @@ const RotaDs = preguicoso(() => import("./rotas/RotaDs").then((m) => ({ default:
 const RotaConfig = preguicoso(() => import("./rotas/RotaConfig").then((m) => ({ default: m.RotaConfig })));
 
 const RotaPessoas = preguicoso(() => import("./rotas/RotaPessoas").then((m) => ({ default: m.RotaPessoas })));
+const RotaAtividade = preguicoso(() => import("./rotas/RotaAtividade").then((m) => ({ default: m.RotaAtividade })));
+const RotaPaginas = preguicoso(() => import("./rotas/RotaPaginas").then((m) => ({ default: m.RotaPaginas })));
+const RotaBusca = preguicoso(() => import("./rotas/RotaBusca").then((m) => ({ default: m.RotaBusca })));
 
 const Toaster = lazy(() => import("@/components/ui/sonner"));
 
@@ -54,6 +58,8 @@ interface BuscaDaSala {
   responder?: number;
   tarefa?: number;
   artefato?: number;
+  /** Fio aberto (id da mensagem que o começou). */
+  fio?: number;
 }
 const idDe = (v: unknown): number | undefined => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : undefined);
 
@@ -74,7 +80,7 @@ export const rotaSala = createRoute({
   },
   validateSearch: (s: Record<string, unknown>): BuscaDaSala => {
     const aba = ABAS.find((a) => a === s.aba && a !== "conversa");
-    const ids = { msg: idDe(s.msg), responder: idDe(s.responder), tarefa: idDe(s.tarefa), artefato: idDe(s.artefato) };
+    const ids = { msg: idDe(s.msg), responder: idDe(s.responder), tarefa: idDe(s.tarefa), artefato: idDe(s.artefato), fio: idDe(s.fio) };
     return { ...(aba ? { aba } : {}), ...Object.fromEntries(Object.entries(ids).filter(([, v]) => v !== undefined)) };
   },
   component: RotaSala,
@@ -91,10 +97,44 @@ export const rotaPessoas = createRoute({
   validateSearch: (s: Record<string, unknown>): { ver?: "canais" } => (s.ver === "canais" ? { ver: "canais" } : {}),
   component: RotaPessoas,
 });
+export const rotaAtividade = createRoute({
+  getParentRoute: () => casca,
+  path: "/atividade",
+  validateSearch: (s: Record<string, unknown>): { filtro?: FiltroAtividade; naoLidas?: boolean } => ({
+    ...(ehFiltro(s.filtro) && s.filtro !== "tudo" ? { filtro: s.filtro } : {}),
+    ...(s.naoLidas === true || s.naoLidas === "true" ? { naoLidas: true } : {}),
+  }),
+  component: RotaAtividade,
+});
+
+export const rotaPaginas = createRoute({
+  getParentRoute: () => casca,
+  path: "/paginas",
+  validateSearch: (s: Record<string, unknown>): { id?: number } => {
+    const id = idDe(s.id);
+    return id !== undefined ? { id } : {};
+  },
+  component: RotaPaginas,
+});
+
+export const TIPOS_BUSCA = ["tudo", "mensagens", "paginas", "tarefas", "fatos", "pessoas", "salas"] as const;
+export type TipoBusca = (typeof TIPOS_BUSCA)[number];
+export const rotaBusca = createRoute({
+  getParentRoute: () => casca,
+  // /busca é da API.
+  path: "/procurar",
+  validateSearch: (s: Record<string, unknown>): { q?: string; tipo?: TipoBusca } => {
+    const tipo = TIPOS_BUSCA.find((t) => t === s.tipo && t !== "tudo");
+    const q = typeof s.q === "string" ? s.q.slice(0, 100) : typeof s.q === "number" ? String(s.q) : "";
+    return { ...(q.trim() ? { q } : {}), ...(tipo ? { tipo } : {}) };
+  },
+  component: RotaBusca,
+});
+
 const rotaDs = createRoute({ getParentRoute: () => raiz, path: "/ds", component: RotaDs });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([casca.addChildren([rotaInicio, rotaSala, rotaPessoas]), rotaEntrar, rotaConvite, rotaRedefinir, rotaConfig, rotaDs]),
+  routeTree: raiz.addChildren([casca.addChildren([rotaInicio, rotaSala, rotaPessoas, rotaAtividade, rotaPaginas, rotaBusca]), rotaEntrar, rotaConvite, rotaRedefinir, rotaConfig, rotaDs]),
   defaultPreload: "intent",
 });
 

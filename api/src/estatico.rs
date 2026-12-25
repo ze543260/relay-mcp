@@ -14,7 +14,7 @@ use crate::comum::rota_inexistente;
 use crate::Estado;
 
 /// Rotas do app (TanStack Router), que recebem o index.html; `/s/...` também.
-const ROTAS_DO_APP: [&str; 7] = ["/", "/entrar", "/convite", "/redefinir", "/config", "/gerir", "/ds"];
+const ROTAS_DO_APP: [&str; 10] = ["/", "/entrar", "/convite", "/redefinir", "/config", "/gerir", "/ds", "/atividade", "/paginas", "/procurar"];
 const PAINEL_SIMPLES: &str = include_str!("../../frontend/dashboard.html");
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
                    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; \

@@ -11,10 +11,11 @@ import { ListaAnexos } from "./Anexos";
 import { TicketsDaMensagem } from "@/features/jira/CartaoTicket";
 import { cn } from "@/lib/utils";
 import type { Mensagem as TMensagem } from "@/shared/api/tipos";
-import { horaCurta, horaDe, instanteDe, resumo } from "@/shared/lib/formato";
+import { haQuanto, horaCurta, horaDe, instanteDe, resumo } from "@/shared/lib/formato";
 import { textos } from "@/shared/lib/textos";
 import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { useIdentidade } from "@/features/identidade/identidade";
+import { MAX_ROSTOS, type ResumoFio } from "@/features/fios/fios";
 
 // KaTeX + highlight.js e o menu de ações ficam fora do bundle inicial.
 const Markdown = lazy(() => import("@/shared/markdown/Markdown"));
@@ -50,6 +51,24 @@ interface Props {
   estado?: "enviando" | "erro";
   aoTentar?: () => void;
   aoDescartar?: () => void;
+  /** Respostas a esta mensagem (ela é a raiz de um fio). */
+  fio?: ResumoFio;
+  /** Abre o painel do fio desta mensagem. */
+  aoAbrirFio?: (id: number) => void;
+}
+
+/** Selo embaixo da raiz: rostos de quem respondeu, contagem e quando foi a última. */
+function SeloFio({ fio, de, aoAbrir }: { fio: ResumoFio; de: string; aoAbrir: () => void }) {
+  return (
+    <button type="button" onClick={aoAbrir} aria-label={textos.fios.abrirFio(fio.total, de)}
+      className="group/fio mt-1 -ml-1 flex min-h-8 max-w-full items-center gap-2 rounded-lg border border-transparent px-1 py-0.5 text-xs transition-colors hover:border-border hover:bg-card focus-visible:outline-2 focus-visible:outline-ring">
+      <span className="flex -space-x-1.5" aria-hidden>
+        {fio.participantes.slice(0, MAX_ROSTOS).map((p) => <span key={p} className="rounded-full ring-2 ring-background"><AvatarPessoa nome={p} tamanho={20} /></span>)}
+      </span>
+      <span className="font-semibold text-primary group-hover/fio:underline">{textos.fios.respostas(fio.total)}</span>
+      <span className="truncate text-muted-foreground">{textos.fios.ultima(haQuanto(fio.ultimaMs))}</span>
+    </button>
+  );
 }
 
 const ICONES_EVENTO: [RegExp, LucideIcon][] = [
@@ -80,7 +99,7 @@ function Evento({ texto, ms, seguido }: { texto: string; ms: number; seguido?: b
 }
 
 export const Mensagem = memo(function Mensagem(props: Props) {
-  const { m, minha, mencionaMe, citada, podeApagar, aoResponder, aoApagar, estado, aoTentar, aoDescartar, aoInfo, vistaPorTodos, apelido, aoEditar, seguida, aoIrPara } = props;
+  const { m, minha, mencionaMe, citada, podeApagar, aoResponder, aoApagar, estado, aoTentar, aoDescartar, aoInfo, vistaPorTodos, apelido, aoEditar, seguida, aoIrPara, fio, aoAbrirFio } = props;
   const ms = instanteDe(m);
   // A lista virtual remonta itens ao rolar: só anima o que acabou de chegar.
   const [recente] = useState(() => Date.now() - ms < RECENTE_MS);
@@ -144,6 +163,7 @@ export const Mensagem = memo(function Mensagem(props: Props) {
             {acoes ? (
               <Suspense fallback={<Button variant="ghost" size="icon-xs" className={GATILHO} disabled aria-label={t.acoes}><EllipsisIcon /></Button>}>
                 <AcoesMensagem m={m} podeApagar={Boolean(podeApagar)} classeGatilho={GATILHO} aoResponder={aoResponder} aoApagar={aoApagar} aoInfo={aoInfo && (() => aoInfo(m))}
+                  aoAbrirFio={aoAbrirFio && (() => aoAbrirFio(m.id))}
                   aoEditar={aoEditar && m.texto.trim() ? () => setEditando(m.texto) : undefined} />
               </Suspense>
             ) : (
@@ -185,6 +205,7 @@ export const Mensagem = memo(function Mensagem(props: Props) {
         )}
         {editando === null && confirmada && <TicketsDaMensagem texto={m.texto} />}
         {m.anexos && m.anexos.length > 0 && <ListaAnexos anexos={m.anexos} />}
+        {fio && aoAbrirFio && <SeloFio fio={fio} de={apelido ?? m.de} aoAbrir={() => aoAbrirFio(m.id)} />}
         {seguida && (m.editado || estado || lida) && <div className="flex items-center gap-2 text-xs text-muted-foreground">{situacao}</div>}
         {estado === "erro" && (
           <div className="mt-1 flex gap-1">

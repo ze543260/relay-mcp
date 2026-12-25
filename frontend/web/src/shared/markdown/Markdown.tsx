@@ -57,7 +57,10 @@ function remarkMencoes(apelidos: Map<string, string>) {
 }
 
 const componentes: Components = {
-  a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
+  // Link interno (ex.: [[Página]] nas Páginas) abre aqui mesmo; o resto, em outra aba.
+  a: ({ node: _node, ...props }) => (props.href?.startsWith("/") && !props.href.startsWith("//")
+    ? <a {...props} />
+    : <a {...props} target="_blank" rel="noopener noreferrer" />),
 };
 
 export default function Markdown({ texto }: { texto: string }) {

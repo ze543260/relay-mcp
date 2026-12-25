@@ -149,6 +149,16 @@
 .texto-evento strong { color: var(--texto); }
 .texto .katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
 
+/* Páginas: o mesmo Markdown, com corpo e títulos de documento (soma-se a .texto). */
+.texto.documento { font-size: 16px; line-height: 1.7; }
+.texto.documento :is(p, ul, ol, pre, table, blockquote, .katex-display) { margin: 12px 0; }
+.texto.documento h1 { font-size: 24px; line-height: 1.3; margin: 32px 0 12px; letter-spacing: -0.01em; }
+.texto.documento h2 { font-size: 20px; line-height: 1.35; margin: 32px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--borda); scroll-margin-top: 24px; }
+.texto.documento h3 { font-size: 17px; line-height: 1.4; margin: 24px 0 6px; scroll-margin-top: 24px; }
+.texto.documento a[href^="/paginas"] { color: var(--primary); text-decoration-style: dotted; text-underline-offset: 3px; }
+.texto.documento code { font-size: 14px; }
+.texto.documento li:has(> input[type="checkbox"]) { list-style: none; margin-left: -22px; }
+
 /* --- Acessibilidade (WCAG 2.2 AA) ---------------------------------------- */
 /* Foco visível em tudo que é interativo e não traz anel próprio (links, abas, botões nativos). */
 a:focus-visible, [role="tab"]:focus-visible, button:not([data-slot]):focus-visible, summary:focus-visible, [tabindex]:not([tabindex="-1"]):focus-visible {
