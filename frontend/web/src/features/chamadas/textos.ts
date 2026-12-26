@@ -49,6 +49,14 @@ export const textosChamada = {
     alta: { nome: "Alta qualidade", detalhe: "estéreo · 128 kbps" },
   },
   modoSomAviso: "Alta qualidade é para música ou instrumento: sem cancelamento de eco nem supressão de ruído. Use fone.",
+  tratamento: "Tratamento da voz",
+  ajustesVoz: { ruido: "Supressão de ruído", nivel: "Nivelar o volume" },
+  situacaoVoz: {
+    desligada: "A supressão tira teclado, ventilador e barulho da rua. O nivelamento deixa a sua voz sempre no mesmo volume.",
+    completa: "A supressão tira teclado, ventilador e barulho da rua. O nivelamento deixa a sua voz sempre no mesmo volume.",
+    preparando: "Preparando o filtro. Enquanto isso, vale o do navegador.",
+    navegador: "O filtro completo não está disponível agora. Está valendo o do navegador.",
+  },
   compartilharTela: "Compartilhar tela",
   pararTela: "Parar de compartilhar",
   telaNoCelular: {

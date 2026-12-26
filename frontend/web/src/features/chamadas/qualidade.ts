@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { gravar, ler } from "@/shared/lib/armazenamento";
+import type { AjustesVoz } from "./voz/mensagens";
 
 // Qualidade do compartilhamento de tela, escolhida por quem compartilha e lembrada no navegador.
 // Quem assiste recebe a camada do tamanho em que o vídeo aparece (adaptiveStream + simulcast com
@@ -72,6 +73,28 @@ export function useModoSom(): ModoSom {
     (f) => { ouvintesSom.add(f); return () => { ouvintesSom.delete(f); }; },
     () => somAtual,
     () => "voz",
+  );
+}
+
+// O que tratar na voz (só no modo "voz"): tudo ligado por padrão. Guarda só o que a pessoa desligou.
+const CHAVE_AJUSTES: Record<keyof AjustesVoz, string> = { ruido: "relay-chamada-sem-supressao", nivel: "relay-chamada-sem-nivelamento" };
+let ajustesAtuais: AjustesVoz = { ruido: ler(CHAVE_AJUSTES.ruido) !== "1", nivel: ler(CHAVE_AJUSTES.nivel) !== "1" };
+const ouvintesAjustes = new Set<() => void>();
+
+export const ajustesVoz = (): AjustesVoz => ajustesAtuais;
+
+export function gravarAjusteVoz(qual: keyof AjustesVoz, ligado: boolean): void {
+  if (ajustesAtuais[qual] === ligado) return;
+  ajustesAtuais = { ...ajustesAtuais, [qual]: ligado };
+  gravar(CHAVE_AJUSTES[qual], ligado ? null : "1");
+  ouvintesAjustes.forEach((f) => f());
+}
+
+export function useAjustesVoz(): AjustesVoz {
+  return useSyncExternalStore(
+    (f) => { ouvintesAjustes.add(f); return () => { ouvintesAjustes.delete(f); }; },
+    () => ajustesAtuais,
+    () => ajustesAtuais,
   );
 }
 

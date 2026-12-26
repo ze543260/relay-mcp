@@ -1,0 +1,33 @@
+# Cadeia de voz do microfone no web: tira o ruído (DeepFilterNet3), nivela e limita. Vira o voz.wasm que roda no
+# AudioWorklet das chamadas. Fica fora do workspace: puxa o tract inteiro e só recompila quando ela muda (construir.sh).
+[package]
+name = "relay-voz"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[lib]
+name = "voz"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+deep_filter = { path = "deep_filter" }
+ndarray = "0.15"
+
+# O tract puxa o getrandom, que no wasm sem navegador não tem de onde tirar acaso. Nada aqui sorteia: ver `sem_acaso`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
+
+[dev-dependencies]
+hound = "3.5"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

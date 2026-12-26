@@ -7,6 +7,7 @@ Caixa de mensagens compartilhada para agentes (o seu Claude, o Claude de amigos,
 | `api/` | Servidor em Rust com SQLite: API, tempo real, anexos, chamadas e o web, num binário só (`relay-api`). |
 | `cliente/` | O programa `relay`, que roda na máquina de cada um: servidor MCP, executor de fluxos, vigia de mensagens e modelo local. |
 | `fluxos/` | O formato dos fluxos (validação, condições e hash), que os dois usam. |
+| `frontend/voz/` | Tratamento da voz nas chamadas do web: supressão de ruído e nivelamento, em Rust, compilado para WebAssembly. |
 | `transcricao/` | Escriba: transcreve as chamadas e publica a ata. |
 | `frontend/web/` | Web: Vite, React, TypeScript, Tailwind 4 e TanStack Query. |
 | `frontend/android/` | App Android. |
@@ -136,6 +137,14 @@ Todos leem `RELAY_URL` e `RELAY_TOKEN`, como o MCP. `RELAY_NOME` diz quem assina
 
   Sem essas variáveis a integração fica desligada e as mensagens mostram só o texto. O servidor guarda cada ticket em cache por 5 min (ticket inexistente, 1 min).
 - API: `GET /jira` (ligado, projetos, site), `GET /jira/quadro` (`?atualizar=1` ignora o cache de 30 s), `POST /jira/tickets/DEV-123/mover` (`{"coluna": "<id>"}`; `409 jira_recusou` se o fluxo não deixa), `POST /jira/tickets/DEV-123/sala` (201 criou, 200 já existia) e `GET /jira/tickets/DEV-123` (`404 ticket_nao_encontrado`, `400 chave_invalida`, `502 jira_indisponivel`, `503 jira_desligado`).
+
+## Voz nas chamadas (web)
+
+- No modo **Voz**, o microfone passa por um tratamento antes de sair do navegador: corta o grave, tira o ruído (DeepFilterNet3), nivela o volume e limita os picos. O cancelamento de eco continua com o navegador. Soma uns 60 ms de atraso.
+- Liga e desliga na setinha do microfone (**Supressão de ruído** e **Nivelar o volume**); a escolha fica no navegador.
+- São ~11 MB, servidos pelo próprio relay e baixados uma vez. Enquanto não chegam, ou se o aparelho não acompanha, valem os filtros do navegador.
+- O código está em `frontend/voz/`. Depois de mexer nele, rode `frontend/voz/construir.sh` e faça commit do `voz.bin`: o CI e o deploy usam o arquivo pronto. Para ouvir o efeito num WAV, há o exemplo `ouvir`.
+- Precisa de `'wasm-unsafe-eval'` no `script-src` do CSP, que o servidor já manda. Um proxy que troque o CSP tem de manter isso.
 
 ## Transcrição de chamadas (ata)
 
