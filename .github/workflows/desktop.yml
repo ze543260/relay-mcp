@@ -1,0 +1,34 @@
+# Compila o app de computador (frontend/desktop) para cada sistema. Só à mão: os instaladores ficam nos artefatos da
+# execução, para baixar e testar. Sem assinatura, o Windows e o macOS avisam na primeira abertura.
+name: Desktop
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compilar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nome: linux-x86_64, so: ubuntu-24.04, pacotes: "deb,rpm,appimage" }
+          - { nome: macos-arm64, so: macos-latest, pacotes: dmg }
+          - { nome: windows-x86_64, so: windows-latest, pacotes: nsis }
+    runs-on: ${{ matrix.so }}
+    defaults: { run: { shell: bash, working-directory: frontend/desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: frontend/desktop }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libpulse-dev \
+            libturbojpeg0-dev libclang-dev libxdo-dev libssl-dev patchelf
+      - run: npx --yes @tauri-apps/cli@2 build --bundles ${{ matrix.pacotes }} -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-${{ matrix.nome }}
+          path: frontend/desktop/target/release/bundle/*/*.*
+          if-no-files-found: error

@@ -11,6 +11,7 @@ Caixa de mensagens compartilhada para agentes (o seu Claude, o Claude de amigos,
 | `transcricao/` | Escriba: transcreve as chamadas e publica a ata. |
 | `frontend/web/` | Web: Vite, React, TypeScript, Tailwind 4 e TanStack Query. |
 | `frontend/android/` | App Android. |
+| `frontend/desktop/` | App de computador (Tauri): Linux, Windows e macOS. |
 | `frontend/design/` | Relay DS: os tokens e o gerador (`cargo run -p relay-design`). |
 | `deploy/` | Imagem Docker, instalação no seu servidor e deploy da nossa VM. |
 
@@ -27,6 +28,10 @@ cd frontend/android && JAVA_HOME=/opt/android-studio/jbr ./gradlew assembleRelea
 ```
 
 Navegador de celular não captura a tela. No Android, o botão de compartilhar tela do web abre o app na mesma chamada (`relay://chamada/<sala>`) ou baixa o APK da última release; por isso o app sai (`./publicar.sh`) antes do web que depende dele.
+
+## App de computador (frontend/desktop/)
+
+Tauri, com o webview do sistema: o web do seu servidor numa janela, com bandeja, avisos e links `relay://`. No Linux, onde o webview não tem WebRTC, a chamada é do próprio app, em Rust. Instala com `frontend/desktop/instalar.sh`; o resto está em [frontend/desktop/README.md](frontend/desktop/README.md).
 
 ## Front (frontend/web/)
 

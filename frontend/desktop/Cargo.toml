@@ -1,0 +1,51 @@
+# App de computador do relay (Tauri). Fora do workspace da raiz: puxa o WebRTC inteiro, para as chamadas no Linux.
+[workspace]
+
+[package]
+name = "relay-desktop"
+description = "App de computador do relay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+notify-rust = "4.19"
+# A mesma versão que o SDK do LiveKit já compila.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tauri = { version = "2.13", features = ["image-png", "tray-icon"] }
+tauri-plugin-autostart = "2.7"
+tauri-plugin-deep-link = "2.6"
+tauri-plugin-opener = "2.7"
+tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
+tauri-plugin-window-state = "2.5"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+# O webview do sistema no Linux (WebKitGTK) vem sem WebRTC: a chamada é nativa, com o SDK do LiveKit.
+# No Windows e no macOS o webview faz a chamada, com o mesmo código do web.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+libpulse-binding = "2.30"
+libpulse-simple-binding = "2.29"
+livekit = { version = "0.15", features = ["rustls-tls-native-roots"] }
+# A voz do microfone, a mesma cadeia que o web roda em WebAssembly.
+relay-voz = { path = "../voz" }
+turbojpeg = { version = "1.6", default-features = false, features = ["pkg-config"] }
+v4l = "0.14"
+
+# O WebRTC com símbolos deixa cada compilação de teste lenta.
+[profile.dev]
+debug = "line-tables-only"
+
+# Sem otimizar, o filtro de voz não acompanha a fala.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+strip = true
+lto = "thin"
+panic = "abort"

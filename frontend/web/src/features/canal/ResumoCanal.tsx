@@ -20,7 +20,7 @@ export const emAndamento = (tarefas: Tarefa[] | undefined): Tarefa[] =>
 
 function Bloco({ titulo, children }: { titulo: string; children: ReactNode }) {
   return (
-    <section className="grid gap-2 border-b px-4.5 py-4">
+    <section className="grid grid-cols-1 gap-2 border-b px-4.5 py-4">
       <h2 className="text-sm font-semibold">{titulo}</h2>
       {children}
     </section>

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tela-de-conexao",
+  "description": "A tela de conexão, que vai dentro do app. O web do servidor ganha as dele em servidor.rs.",
+  "windows": ["principal"],
+  "permissions": ["allow-servidor-salvo", "allow-conectar"]
+}

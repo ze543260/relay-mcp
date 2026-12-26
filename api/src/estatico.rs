@@ -17,11 +17,12 @@ use crate::Estado;
 const ROTAS_DO_APP: [&str; 10] = ["/", "/entrar", "/convite", "/redefinir", "/config", "/gerir", "/ds", "/atividade", "/paginas", "/procurar"];
 const PAINEL_SIMPLES: &str = include_str!("../../frontend/dashboard.html");
 /// `wasm-unsafe-eval` só libera compilar WebAssembly (o tratamento da voz nas chamadas), não o `eval` de JavaScript.
+/// `ipc:` é por onde o web fala com o app de computador (`frontend/desktop`); num navegador não leva a lugar nenhum.
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; \
                    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; \
                    font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; \
                    script-src-elem 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; \
-                   img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'";
+                   img-src 'self' data: https:; connect-src 'self' ipc: http://ipc.localhost; frame-ancestors 'none'; base-uri 'self'";
 
 /// O arquivo do build para este caminho. Nada fora da pasta, nem por link simbólico.
 fn achar(web: &Path, caminho: &str) -> Option<PathBuf> {

@@ -33,6 +33,9 @@ function carregar(): Record<string, VolumePessoa> {
 let volumes = carregar();
 const ouvintes = new Set<() => void>();
 
+/** Só quem saiu do padrão. */
+export const volumesSalvos = (): Record<string, VolumePessoa> => volumes;
+
 export const volumeDe = (identidade: string): VolumePessoa => volumes[identidade] ?? VOLUME_PADRAO;
 
 /** Volume que de fato toca a voz (0 quando silenciada). */

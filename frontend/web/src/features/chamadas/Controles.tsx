@@ -1,14 +1,16 @@
 import { ChevronDownIcon, type LucideIcon, MessageSquareIcon, MicIcon, MicOffIcon, MonitorOffIcon, MonitorUpIcon, PhoneOffIcon, SlidersHorizontalIcon, VideoIcon, VideoOffIcon, Volume2Icon } from "lucide-react";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { chamadaNativa } from "@/shared/lib/desktop";
 import {
   alternarCamera, alternarMicrofone, alternarTela, definirAjusteVoz, definirModoSom, definirQualidadeCamera, type EstadoChamada, liberarSom, sairDaChamada, useEstadoChamada,
 } from "./estado";
+import { gravarSomDoComputador, somDoComputador } from "./nativa";
 import {
   definirQualidadeTela, ehModoSom, ehQualidadeCamera, ehQualidadeTela, QUALIDADES_CAMERA, QUALIDADES_TELA, useAjustesVoz, useModoSom, useQualidadeCamera, useQualidadeTela,
 } from "./qualidade";
@@ -89,7 +91,7 @@ function OpcoesVoz() {
           <DropdownMenuCheckboxItem key={a} checked={ajustes[a]} onCheckedChange={(v) => void definirAjusteVoz(a, v)}>{t.ajustesVoz[a]}</DropdownMenuCheckboxItem>
         ))}
       </DropdownMenuGroup>
-      <p aria-live="polite" className="max-w-72 px-2 pt-1 pb-1.5 text-xs text-muted-foreground">{t.situacaoVoz[voz]}</p>
+      <p aria-live="polite" className="max-w-72 px-2 pt-1 pb-1.5 text-xs text-muted-foreground">{voz === "navegador" && chamadaNativa() ? t.vozBasicaApp : t.situacaoVoz[voz]}</p>
     </>
   );
 }
@@ -102,8 +104,25 @@ function OpcoesCamera() {
 
 function OpcoesTela({ compartilhando }: { compartilhando: boolean }) {
   const q = useQualidadeTela();
-  return <GrupoOpcoes titulo={t.qualidadeTela} valor={q} aviso={compartilhando ? t.qualidadeTelaProxima : t.qualidadeAviso}
-    opcoes={QUALIDADES_TELA.map((x) => ({ valor: x, ...t.qualidades[x] }))} aoMudar={(v) => { if (ehQualidadeTela(v)) definirQualidadeTela(v); }} />;
+  return (
+    <>
+      <GrupoOpcoes titulo={t.qualidadeTela} valor={q} aviso={compartilhando ? t.qualidadeTelaProxima : t.qualidadeAviso}
+        opcoes={QUALIDADES_TELA.map((x) => ({ valor: x, ...t.qualidades[x] }))} aoMudar={(v) => { if (ehQualidadeTela(v)) definirQualidadeTela(v); }} />
+      {chamadaNativa() && <OpcaoSomDoComputador />}
+    </>
+  );
+}
+
+/** Só no app: no navegador, quem oferece o som é o seletor de tela dele. */
+function OpcaoSomDoComputador() {
+  const [ligado, setLigado] = useState(somDoComputador);
+  return (
+    <>
+      <DropdownMenuSeparator />
+      <DropdownMenuCheckboxItem checked={ligado} onCheckedChange={(v) => { gravarSomDoComputador(v); setLigado(v); }}>{t.somDoComputador}</DropdownMenuCheckboxItem>
+      <p className="max-w-72 px-2 pt-1 pb-1.5 text-xs text-muted-foreground">{t.somDoComputadorAviso}</p>
+    </>
+  );
 }
 
 /** A setinha colada no botão, com as opções dele. */

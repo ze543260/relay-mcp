@@ -55,7 +55,8 @@ export function Casca() {
   useOcioso(logado);
   const { data: meuStatus } = useMeuStatus(logado);
   const naoPerturbe = meuStatus?.modo === "ocupado";
-  const avisos = useAvisos(nome, sala ? `#${sala}` : caminho === "/gerir" ? textos.casca.pessoas : textos.casca.inicio);
+  const abrirSala = useCallback((destino: string) => void navegar({ to: "/s/$sala", params: { sala: destino }, search: {} }), [navegar]);
+  const avisos = useAvisos(nome, sala ? `#${sala}` : caminho === "/gerir" ? textos.casca.pessoas : textos.casca.inicio, abrirSala);
   const avisarChegada = avisos.aoChegar;
   const aoChegar = useCallback((novas: Mensagem[], daSala: string) => {
     void qc.invalidateQueries({ queryKey: ["salas"] });
