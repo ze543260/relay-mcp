@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Mensagem } from "@/shared/api/tipos";
 import { gravar, ler } from "./armazenamento";
+import { desktop } from "./desktop";
 import { resumo } from "./formato";
 
 const CHAVE = "relay-notificacoes";
 const suportado = typeof window !== "undefined" && "Notification" in window;
 
+/** No app, a janela em outra área de trabalho continua "visível": vale o foco. */
+const ausente = (): boolean => document.hidden || (desktop() !== null && !document.hasFocus());
+
+/** No navegador os avisos são pedidos pela pessoa; quem instalou o app já os espera. */
+const querAvisos = (): boolean => (desktop() ? ler(CHAVE) !== "0" : ler(CHAVE) === "1");
+
 /**
  * Aba em segundo plano: contador no título e notificação do sistema para
- * menção (@eu) ou mensagem privada para mim. Opt-in pelo menu do usuário.
+ * menção (@eu) ou mensagem privada para mim. Liga e desliga pelo menu do usuário.
  */
-export function useAvisos(eu: string, titulo: string) {
-  const [ativas, setAtivas] = useState(() => suportado && Notification.permission === "granted" && ler(CHAVE) === "1");
+export function useAvisos(eu: string, titulo: string, abrirSala: (sala: string) => void) {
+  const [ativas, setAtivas] = useState(() => suportado && Notification.permission === "granted" && querAvisos());
   const naoVistas = useRef(0);
 
   const atualizarTitulo = useCallback(() => {
@@ -19,14 +26,18 @@ export function useAvisos(eu: string, titulo: string) {
   }, [titulo]);
 
   useEffect(() => {
-    const aoVoltar = () => { if (!document.hidden) { naoVistas.current = 0; atualizarTitulo(); } };
+    const aoVoltar = () => { if (!ausente()) { naoVistas.current = 0; atualizarTitulo(); } };
     document.addEventListener("visibilitychange", aoVoltar);
+    window.addEventListener("focus", aoVoltar);
     atualizarTitulo();
-    return () => document.removeEventListener("visibilitychange", aoVoltar);
+    return () => {
+      document.removeEventListener("visibilitychange", aoVoltar);
+      window.removeEventListener("focus", aoVoltar);
+    };
   }, [atualizarTitulo]);
 
   const aoChegar = useCallback((novas: Mensagem[], sala: string) => {
-    if (!document.hidden) return;
+    if (!ausente()) return;
     const deOutros = novas.filter((m) => m.de !== eu);
     if (!deOutros.length) return;
     naoVistas.current += deOutros.length;
@@ -37,13 +48,13 @@ export function useAvisos(eu: string, titulo: string) {
       const n = new Notification(`${m.de}${m.para ? " (privado)" : ""} em #${sala}`, {
         body: resumo(m.texto, 160), tag: `relay-${m.id}`, icon: "/icone.svg",
       });
-      n.onclick = () => { window.focus(); n.close(); };
+      n.onclick = () => { window.focus(); abrirSala(sala); n.close(); };
     }
-  }, [eu, ativas, atualizarTitulo]);
+  }, [eu, ativas, atualizarTitulo, abrirSala]);
 
   const alternar = useCallback(async () => {
     if (!suportado) return;
-    if (ativas) { setAtivas(false); gravar(CHAVE, null); return; }
+    if (ativas) { setAtivas(false); gravar(CHAVE, "0"); return; }
     const p = Notification.permission === "default" ? await Notification.requestPermission() : Notification.permission;
     const ok = p === "granted";
     setAtivas(ok);

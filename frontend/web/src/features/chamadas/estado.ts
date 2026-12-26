@@ -3,12 +3,16 @@ import type { AudioCaptureOptions, AudioProcessorOptions, Participant, RemotePar
 import { ErroApi } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
+import { chamadaNativa } from "@/shared/lib/desktop";
 import { pedirEntrada, urlLiveKit } from "./api";
+import {
+  acompanharNativa, cameraNativa, ehFalhaNativa, entrarNativa, microfoneNativo, type RetratoNativo, sairNativa, telaNativa, type TrilhaNativa, trilhasDe, volumeNativo,
+} from "./nativa";
 import {
   ajustesVoz, gravarAjusteVoz, gravarModoSom, gravarQualidadeCamera, type ModoSom, modoSom, PRESETS_CAMERA, PRESETS_TELA, type QualidadeCamera, qualidadeCamera, qualidadeTela,
 } from "./qualidade";
 import { textosChamada as t } from "./textos";
-import { gravarVolume, type VolumePessoa, volumeDe, volumeVoz } from "./volumes";
+import { gravarVolume, type VolumePessoa, volumeDe, volumeVoz, volumesSalvos } from "./volumes";
 import type { AjustesVoz } from "./voz/mensagens";
 
 // Uma chamada por aba, fora do React: continua ao trocar de sala. O livekit-client (~200 KB) só carrega
@@ -35,7 +39,7 @@ export interface PessoaNaChamada {
 export interface TelaCompartilhada {
   identidade: string;
   nome: string;
-  trilha: VideoTrack;
+  trilha: VideoTrack | TrilhaNativa;
 }
 
 /** Transcrição ligada nesta chamada (vem dos metadados da sala do LiveKit; todos recebem igual). */
@@ -142,6 +146,7 @@ async function aplicarVolume(p: RemoteParticipant, v: VolumePessoa = volumeDe(p.
 /** Volume de um participante só para mim (voz, mudo, áudio da tela); lembrado entre chamadas. */
 export function definirVolume(identidade: string, parcial: Partial<VolumePessoa>): void {
   const v = gravarVolume(identidade, parcial);
+  if (chamadaNativa()) { if (estado.sala) void volumeNativo(identidade, v).catch(() => undefined); return; }
   const p = sala?.remoteParticipants.get(identidade);
   if (p) void aplicarVolume(p, v);
 }
@@ -304,17 +309,62 @@ async function trocarTratamento(r: Room): Promise<void> {
 /** Liga ou desliga a supressão de ruído ou o nivelamento; com o microfone aberto, vale na hora. */
 export async function definirAjusteVoz(qual: keyof AjustesVoz, ligado: boolean): Promise<void> {
   gravarAjusteVoz(qual, ligado);
+  if (chamadaNativa()) return refazerMicrofoneNativo();
   if (sala) await trocarTratamento(sala);
 }
 
 function erroAoEntrar(e: unknown): string {
   if (e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "NotFoundError")) return t.erros.microfone;
   if (e instanceof ErroApi) return e.status >= 500 ? t.erros.indisponivel : traduzirErro(e).mensagem;
+  if (ehFalhaNativa(e)) return erroNativo(e);
   return t.erros.conexao;
 }
 
+/** No app quem libera microfone e câmera é o sistema, não o navegador. */
+const erroNativo = (e: unknown): string =>
+  e === "microfone" ? t.erros.microfoneApp : e === "camera" ? t.erros.cameraApp : e === "tela" ? t.erros.telaApp : t.erros.conexao;
+
+/** O estado que o app manda vira o mesmo do navegador. */
+function doApp(r: RetratoNativo): void {
+  // Entre pedir para entrar e conectar, o app ainda fala da chamada anterior.
+  if (r.fase === "ociosa") {
+    if (estado.fase !== "conectando") definir(OCIOSA);
+    if (r.fim === "outro_aparelho") avisar("info", t.erros.outroAparelho);
+    else if (r.fim === "caiu") avisar("erro", t.erros.caiu);
+    return;
+  }
+  definir({
+    fase: r.fase, sala: r.sala, pessoas: r.pessoas, microfone: r.microfone, voz: situacaoVoz(!r.vozBasica), camera: r.camera, compartilhando: r.compartilhando,
+    ...trilhasDe(r), somBloqueado: false, transcricao: lerTranscricao(r.metadados),
+  });
+}
+
+async function entrarPeloApp(nomeSala: string): Promise<void> {
+  const minha = ++geracao;
+  definir({ ...OCIOSA, fase: "conectando", sala: nomeSala });
+  try {
+    const entrada = await pedirEntrada(nomeSala);
+    if (minha !== geracao) return;
+    await entrarNativa(nomeSala, entrada, volumesSalvos());
+  } catch (e) {
+    if (minha !== geracao) return;
+    definir(OCIOSA);
+    avisar("erro", erroAoEntrar(e));
+    return;
+  }
+  // Sem microfone a pessoa fica na chamada só ouvindo; pode tentar de novo pelo botão.
+  if (minha === geracao) await tentar(microfoneNativo(true));
+}
+
+/** Com o microfone aberto, o modo de som e o tratamento da voz valem na hora. */
+const refazerMicrofoneNativo = async (): Promise<void> => { if (estado.microfone) await tentar(microfoneNativo(true)); };
+
+/** Espera um comando do app; se falhar, avisa. */
+const tentar = (pedido: Promise<void>): Promise<void> => pedido.catch((e: unknown) => { avisar("erro", erroNativo(e)); });
+
 export async function entrarNaChamada(nomeSala: string): Promise<void> {
   if (estado.sala === nomeSala && estado.fase !== "ociosa") return;
+  if (chamadaNativa()) return entrarPeloApp(nomeSala);
   await sairDaChamada();
   const minha = ++geracao;
   definir({ ...OCIOSA, fase: "conectando", sala: nomeSala });
@@ -380,6 +430,7 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
 
 export async function sairDaChamada(): Promise<void> {
   geracao++;
+  if (chamadaNativa()) { definir(OCIOSA); return tentar(sairNativa()); }
   const r = sala;
   sala = null;
   limpar();
@@ -387,6 +438,7 @@ export async function sairDaChamada(): Promise<void> {
 }
 
 export async function alternarMicrofone(): Promise<void> {
+  if (chamadaNativa()) return tentar(microfoneNativo(!estado.microfone));
   if (!sala) return;
   try {
     if (sala.localParticipant.isMicrophoneEnabled) await sala.localParticipant.setMicrophoneEnabled(false);
@@ -400,6 +452,7 @@ export async function alternarMicrofone(): Promise<void> {
 /** Troca o modo de som; com o microfone aberto, republica na hora com a captura nova. */
 export async function definirModoSom(m: ModoSom): Promise<void> {
   gravarModoSom(m);
+  if (chamadaNativa()) return refazerMicrofoneNativo();
   const r = sala;
   if (!r) return;
   const { Track } = await import("livekit-client");
@@ -430,6 +483,7 @@ function erroCamera(e: unknown): string {
 }
 
 export async function alternarCamera(): Promise<void> {
+  if (chamadaNativa()) return tentar(cameraNativa(estado.camera ? null : qualidadeCamera()));
   if (!sala) return;
   const r = sala;
   try {
@@ -444,6 +498,7 @@ export async function alternarCamera(): Promise<void> {
 /** Troca a qualidade da câmera; com ela ligada, republica na hora com a captura nova. */
 export async function definirQualidadeCamera(q: QualidadeCamera): Promise<void> {
   gravarQualidadeCamera(q);
+  if (chamadaNativa()) { if (estado.camera) await tentar(cameraNativa(q)); return; }
   const r = sala;
   if (!r) return;
   const { Track } = await import("livekit-client");
@@ -459,6 +514,7 @@ export async function definirQualidadeCamera(q: QualidadeCamera): Promise<void> 
 }
 
 export async function alternarTela(): Promise<void> {
+  if (chamadaNativa()) return tentar(telaNativa(estado.compartilhando ? null : qualidadeTela()));
   if (!sala) return;
   const r = sala;
   try {
@@ -523,4 +579,5 @@ export async function liberarSom(): Promise<void> {
 if (typeof window !== "undefined") {
   // Fechar a aba sai da chamada na hora (sem esperar o timeout do servidor).
   window.addEventListener("pagehide", () => { void sala?.disconnect(); });
+  acompanharNativa(doApp);
 }

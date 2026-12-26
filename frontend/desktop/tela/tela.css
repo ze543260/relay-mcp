@@ -1,0 +1,45 @@
+/* Tela de conexão. Cores e medidas do Relay DS (tokens.css é cópia do web, feita por ./preparar.sh). */
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  display: grid;
+  place-items: center;
+  padding: var(--espaco-6);
+  background: var(--fundo);
+  color: var(--texto);
+  font: 400 14px/20px Inter, system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+main { display: grid; justify-items: center; gap: var(--espaco-6); width: min(22rem, 100%); }
+[hidden] { display: none !important; }
+#abrindo { display: grid; justify-items: center; gap: var(--espaco-2); text-align: center; color: var(--suave); }
+form { display: grid; width: 100%; }
+h1 { margin-bottom: var(--espaco-5); font: 600 20px/26px Inter, system-ui, sans-serif; text-align: center; }
+label { margin-bottom: 6px; font-weight: 500; }
+input {
+  height: 44px;
+  padding: 0 var(--espaco-3);
+  border: 1px solid var(--borda-campo);
+  border-radius: var(--raio-lg);
+  background: var(--painel);
+  color: var(--texto);
+  font: inherit;
+  -webkit-user-select: text;
+  user-select: text;
+}
+input::placeholder { color: var(--suave); }
+input[aria-invalid="true"] { border-color: var(--erro); }
+#erro { min-height: 20px; margin: var(--espaco-2) 0 var(--espaco-3); color: var(--erro); }
+button { font: inherit; cursor: pointer; }
+button[type="submit"] {
+  height: 44px;
+  border: 0;
+  border-radius: var(--raio-lg);
+  background: var(--acento);
+  color: var(--acento-texto);
+  font-weight: 600;
+}
+button[type="submit"]:disabled { opacity: 0.6; cursor: default; }
+.link { padding: var(--espaco-1) var(--espaco-2); border: 0; border-radius: var(--raio-sm); background: none; color: var(--texto); text-decoration: underline; text-underline-offset: 3px; }
+:focus-visible { outline: 3px solid color-mix(in srgb, var(--acento) 55%, transparent); outline-offset: 2px; }

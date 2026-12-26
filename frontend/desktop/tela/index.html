@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Relay</title>
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="tela.css" />
+  </head>
+  <body>
+    <main>
+      <img src="icone.svg" alt="" width="56" height="56" />
+
+      <section id="abrindo" aria-live="polite" hidden>
+        <p id="situacao"></p>
+        <button id="outro" type="button" class="link">Usar outro servidor</button>
+      </section>
+
+      <form id="conexao" novalidate hidden>
+        <h1>Conectar ao relay</h1>
+        <label for="endereco">Endereço do servidor</label>
+        <input id="endereco" name="endereco" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false"
+          placeholder="relay.exemplo.com" aria-describedby="erro" />
+        <p id="erro" role="alert"></p>
+        <button id="conectar" type="submit">Conectar</button>
+      </form>
+    </main>
+    <script src="tela.js"></script>
+  </body>
+</html>

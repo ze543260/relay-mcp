@@ -6,6 +6,7 @@ import { Slider } from "@/components/ui/slider";
 import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { cn } from "@/lib/utils";
 import { definirVolume, type EstadoChamada, type PessoaNaChamada, type TelaCompartilhada } from "./estado";
+import { TrilhaNativa } from "./nativa";
 import { textosChamada as t } from "./textos";
 import { useVolume, VOLUME_PADRAO } from "./volumes";
 
@@ -32,7 +33,7 @@ export function fontesDe(ch: EstadoChamada): Fonte[] {
 export const rotuloFonte = ({ tipo, pessoa }: Fonte): string =>
   tipo === "tela" ? (pessoa.eu ? t.suaTela : t.telaDe(pessoa.nome)) : pessoa.eu ? t.voce : pessoa.nome;
 
-type ElementoVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
+type ElementoVideo = HTMLElement & { webkitEnterFullscreen?: () => void };
 
 /** O iPhone não tem requestFullscreen: só o vídeo abre no player dele. */
 function telaCheia(el: ElementoVideo | null) {
@@ -40,11 +41,29 @@ function telaCheia(el: ElementoVideo | null) {
   else el?.webkitEnterFullscreen?.();
 }
 
-/** Liga a trilha a um <video>. A mesma trilha pode estar em mais de um lugar (palco e miniatura). */
-export function VideoTrilha({ trilha, rotulo, className, ref }: {
-  trilha: TelaCompartilhada["trilha"]; rotulo: string; className?: string; ref?: Ref<ElementoVideo | null>;
-}) {
-  const el = useRef<ElementoVideo>(null);
+interface PropsVideo { trilha: TelaCompartilhada["trilha"]; rotulo: string; className?: string; ref?: Ref<ElementoVideo | null> }
+
+/** O vídeo de uma trilha. A mesma trilha pode estar em mais de um lugar (palco e miniatura). */
+export function VideoTrilha({ trilha, ...props }: PropsVideo) {
+  return trilha instanceof TrilhaNativa ? <VideoNativo trilha={trilha} {...props} /> : <VideoNavegador trilha={trilha} {...props} />;
+}
+
+/** App de computador: os quadros vêm do Rust, um a um. */
+function VideoNativo({ trilha, rotulo, className, ref }: Omit<PropsVideo, "trilha"> & { trilha: TrilhaNativa }) {
+  const el = useRef<HTMLCanvasElement>(null);
+  useImperativeHandle<ElementoVideo | null, ElementoVideo | null>(ref, () => el.current, []);
+  useEffect(() => {
+    const canvas = el.current;
+    if (!canvas) return;
+    const parar = new AbortController();
+    void trilha.desenhar(canvas, parar.signal);
+    return () => parar.abort();
+  }, [trilha]);
+  return <canvas ref={el} role="img" aria-label={rotulo} className={className} />;
+}
+
+function VideoNavegador({ trilha, rotulo, className, ref }: Omit<PropsVideo, "trilha"> & { trilha: Exclude<TelaCompartilhada["trilha"], TrilhaNativa> }) {
+  const el = useRef<HTMLVideoElement>(null);
   useImperativeHandle<ElementoVideo | null, ElementoVideo | null>(ref, () => el.current, []);
   useEffect(() => {
     const video = el.current;

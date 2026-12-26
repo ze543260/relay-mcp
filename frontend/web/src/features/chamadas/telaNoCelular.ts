@@ -1,8 +1,10 @@
+import { chamadaNativa } from "@/shared/lib/desktop";
+
 // Onde a tela pode ser capturada. Navegador de celular não captura tela: no Android quem faz isso é o app do Relay.
 // Não dá para confiar só na existência de getDisplayMedia: há navegador Android que tem a função e sempre recusa.
 
 export type ModoTela =
-  /** O próprio navegador captura (computador). */
+  /** Aqui mesmo: o navegador do computador, ou o app de computador. */
   | "navegador"
   /** Android: a chamada passa para o app. */
   | "app"
@@ -14,6 +16,7 @@ export type ModoTela =
 type Navegador = Pick<Navigator, "userAgent" | "maxTouchPoints"> & { mediaDevices?: Partial<MediaDevices> };
 
 export function modoTela(nav: Navegador = navigator): ModoTela {
+  if (chamadaNativa()) return "navegador";
   const { userAgent: ua, maxTouchPoints: toques } = nav;
   if (/Android/i.test(ua)) return "app";
   // O iPad se apresenta como Mac, mas Mac não tem tela de toque.

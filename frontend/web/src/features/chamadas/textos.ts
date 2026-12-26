@@ -57,8 +57,11 @@ export const textosChamada = {
     preparando: "Preparando o filtro. Enquanto isso, vale o do navegador.",
     navegador: "O filtro completo não está disponível agora. Está valendo o do navegador.",
   },
+  vozBasicaApp: "Este computador não acompanhou o filtro completo. Está valendo o básico.",
   compartilharTela: "Compartilhar tela",
   pararTela: "Parar de compartilhar",
+  somDoComputador: "Mandar o som do computador",
+  somDoComputadorAviso: "Vai o som de todos os programas abertos, menos o desta chamada.",
   telaNoCelular: {
     android: "O navegador do celular não consegue capturar a tela. Pelo app do Relay dá: a chamada passa para ele e continua de onde está.",
     ios: "O navegador do iPhone e do iPad não consegue capturar a tela, e o app do Relay só existe para Android. Para mostrar uma tela, entre na chamada pelo computador.",
@@ -100,6 +103,9 @@ export const textosChamada = {
   erros: {
     microfone: "Sem acesso ao microfone. Libere a permissão no navegador e tente de novo.",
     camera: "Sem acesso à câmera. Libere a permissão no navegador e tente de novo.",
+    microfoneApp: "Não deu para abrir o microfone. Confira se ele está ligado e escolhido nas configurações de som do sistema.",
+    cameraApp: "Não deu para abrir a câmera. Confira se ela está conectada e se outro programa não a está usando.",
+    telaApp: "Não deu para capturar a tela. Confira se o portal de captura do seu ambiente está instalado.",
     indisponivel: "As chamadas estão indisponíveis agora. Tente de novo em instantes.",
     conexao: "Não deu para conectar na chamada. Confira a rede e tente de novo.",
     caiu: "A chamada caiu.",
