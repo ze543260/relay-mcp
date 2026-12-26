@@ -1,19 +1,24 @@
 import { useSyncExternalStore } from "react";
-import type { AudioCaptureOptions, Participant, RemoteParticipant, RemoteTrack, Room, TrackPublishOptions, VideoTrack } from "livekit-client";
+import type { AudioCaptureOptions, AudioProcessorOptions, Participant, RemoteParticipant, RemoteTrack, Room, Track as Trilha, TrackProcessor, TrackPublishOptions, VideoTrack } from "livekit-client";
 import { ErroApi } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { pedirEntrada, urlLiveKit } from "./api";
 import {
-  gravarModoSom, gravarQualidadeCamera, type ModoSom, modoSom, PRESETS_CAMERA, PRESETS_TELA, type QualidadeCamera, qualidadeCamera, qualidadeTela,
+  ajustesVoz, gravarAjusteVoz, gravarModoSom, gravarQualidadeCamera, type ModoSom, modoSom, PRESETS_CAMERA, PRESETS_TELA, type QualidadeCamera, qualidadeCamera, qualidadeTela,
 } from "./qualidade";
 import { textosChamada as t } from "./textos";
 import { gravarVolume, type VolumePessoa, volumeDe, volumeVoz } from "./volumes";
+import type { AjustesVoz } from "./voz/mensagens";
 
 // Uma chamada por aba, fora do React: continua ao trocar de sala. O livekit-client (~200 KB) só carrega
 // no primeiro "entrar".
 
 export type Fase = "ociosa" | "conectando" | "conectada" | "reconectando";
+
+/** Quem trata a minha voz: o relay (`completa`), o navegador enquanto o do relay não chega (`preparando`) ou porque ele não roda aqui. */
+export type SituacaoVoz = "desligada" | "preparando" | "completa" | "navegador";
+type Tratamento = TrackProcessor<Trilha.Kind.Audio, AudioProcessorOptions>;
 
 export interface PessoaNaChamada {
   identidade: string;
@@ -55,6 +60,7 @@ export interface EstadoChamada {
   sala: string | null;
   pessoas: PessoaNaChamada[];
   microfone: boolean;
+  voz: SituacaoVoz;
   compartilhando: boolean;
   camera: boolean;
   telas: TelaCompartilhada[];
@@ -65,7 +71,7 @@ export interface EstadoChamada {
 }
 
 const OCIOSA: EstadoChamada = {
-  fase: "ociosa", sala: null, pessoas: [], microfone: false, compartilhando: false, camera: false, telas: [], cameras: [], somBloqueado: false,
+  fase: "ociosa", sala: null, pessoas: [], microfone: false, voz: "desligada", compartilhando: false, camera: false, telas: [], cameras: [], somBloqueado: false,
   transcricao: null,
 };
 
@@ -79,6 +85,11 @@ const audios = new Map<string, HTMLMediaElement[]>();
 function definir(parcial: Partial<EstadoChamada>): void {
   estado = { ...estado, ...parcial };
   ouvintes.forEach((f) => f());
+}
+
+/** Só se esta ainda é a chamada em curso. */
+function definirDe(r: Room, parcial: Partial<EstadoChamada>): void {
+  if (r === sala) definir(parcial);
 }
 
 export function useEstadoChamada(): EstadoChamada {
@@ -156,12 +167,13 @@ function limpar(): void {
   definir(OCIOSA);
 }
 
-/** Captura e publicação do microfone conforme o modo de som. */
-function capturaMicrofone(m: ModoSom): AudioCaptureOptions {
-  return m === "alta"
-    ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: 2 }
-    // voiceIsolation (ligado por padrão na lib) corta começo/fim de palavra e voz baixa.
-    : { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: false };
+/** Captura do microfone conforme o modo de som. `tratada`: o ruído e o volume ficam com o tratamento do relay. */
+function capturaMicrofone(m: ModoSom, tratada: boolean): AudioCaptureOptions {
+  if (m === "alta") return { echoCancellation: false, noiseSuppression: false, autoGainControl: false, voiceIsolation: false, channelCount: 2 };
+  const a = ajustesVoz();
+  // O eco é sempre com o navegador, que sabe o que sai no alto-falante. Já dois supressores seguidos estragam a voz, e
+  // dois ganhos automáticos brigam. voiceIsolation (ligado por padrão na lib) corta começo/fim de palavra e voz baixa.
+  return { echoCancellation: true, noiseSuppression: a.ruido && !tratada, autoGainControl: a.nivel && !tratada, voiceIsolation: false };
 }
 
 async function publicacaoMicrofone(m: ModoSom): Promise<TrackPublishOptions> {
@@ -171,9 +183,128 @@ async function publicacaoMicrofone(m: ModoSom): Promise<TrackPublishOptions> {
     : { audioPreset: AudioPresets.music, dtx: true, red: true };
 }
 
-async function ligarMicrofone(r: Room): Promise<void> {
+/** Quanto o microfone espera o tratamento da voz para já abrir com ele; passando disso, ele entra com a chamada andando. */
+const ESPERA_TRATAMENTO = 1_500;
+/** O aparelho não deu conta do tratamento: até recarregar a página, valem os filtros do navegador. */
+let tratamentoRecusado = false;
+/** Incrementa a cada mudança no som do microfone: descarta a troca que já foi substituída. */
+let vezMicrofone = 0;
+const abrindo = new WeakMap<Room, Promise<void>>();
+
+const vozTratavel = (): boolean => modoSom() === "voz" && !tratamentoRecusado && (ajustesVoz().ruido || ajustesVoz().nivel);
+
+function recusarTratamento(motivo: unknown): void {
+  tratamentoRecusado = true;
+  console.warn("Voz com os filtros do navegador:", motivo);
+}
+
+/** Baixa e deixa pronto para usar. Nulo se não é o caso ou se não deu para baixar (a próxima abertura tenta de novo). */
+async function tratamentoDaVoz(r: Room): Promise<Tratamento | null> {
+  if (!vozTratavel()) return null;
+  try {
+    const { prepararTratamento } = await import("./voz/tratamento");
+    return await prepararTratamento(ajustesVoz(), () => {
+      if (tratamentoRecusado) return;
+      recusarTratamento("o aparelho não acompanhou");
+      if (r === sala) void trocarTratamento(r);
+    });
+  } catch (e) {
+    console.warn("Tratamento da voz não carregou:", e);
+    return null;
+  }
+}
+
+function situacaoVoz(tratada: boolean): SituacaoVoz {
+  if (tratada) return "completa";
+  return modoSom() === "voz" && (ajustesVoz().ruido || ajustesVoz().nivel) ? "navegador" : "desligada";
+}
+
+/** Abre o microfone; se ele já está publicado, só volta a falar. */
+function ligarMicrofone(r: Room): Promise<void> {
+  const emCurso = abrindo.get(r);
+  if (emCurso) return emCurso;
+  const abertura = abrirMicrofone(r).finally(() => abrindo.delete(r));
+  abrindo.set(r, abertura);
+  return abertura;
+}
+
+async function abrirMicrofone(r: Room): Promise<void> {
+  const { LocalAudioTrack, Track } = await import("livekit-client");
+  if (r.localParticipant.getTrackPublication(Track.Source.Microphone)) {
+    await r.localParticipant.setMicrophoneEnabled(true);
+    return;
+  }
+  const minha = ++vezMicrofone;
   const m = modoSom();
-  await r.localParticipant.setMicrophoneEnabled(true, capturaMicrofone(m), await publicacaoMicrofone(m));
+  const preparo = tratamentoDaVoz(r);
+  const tratamento = await Promise.race([preparo, new Promise<"demorou">((f) => { setTimeout(() => f("demorou"), ESPERA_TRATAMENTO); })]);
+  if (r !== sala) return;
+
+  if (tratamento && tratamento !== "demorou") {
+    const [trilha] = await r.localParticipant.createTracks({ audio: capturaMicrofone(m, true) });
+    if (!(trilha instanceof LocalAudioTrack)) throw new Error("sem trilha de áudio");
+    let tratada = true;
+    try {
+      await trilha.setProcessor(tratamento);
+    } catch (e) {
+      tratada = false;
+      trilha.stop();
+      if (r !== sala) return; // saiu da chamada no meio: não é culpa do aparelho
+      recusarTratamento(e);
+    }
+    if (tratada) {
+      if (r !== sala) { trilha.stop(); return; }
+      try {
+        await r.localParticipant.publishTrack(trilha, await publicacaoMicrofone(m));
+      } catch (e) {
+        trilha.stop();
+        throw e;
+      }
+      definirDe(r, { voz: "completa" });
+      return;
+    }
+    if (r !== sala) return;
+  }
+
+  await r.localParticipant.setMicrophoneEnabled(true, capturaMicrofone(m, false), await publicacaoMicrofone(m));
+  definirDe(r, { voz: tratamento === "demorou" ? "preparando" : situacaoVoz(false) });
+  if (tratamento === "demorou") void preparo.then(() => { if (minha === vezMicrofone && r === sala) void trocarTratamento(r); });
+}
+
+/** Põe, troca ou tira o tratamento com o microfone no ar, sem republicar: quem ouve não percebe a troca. */
+async function trocarTratamento(r: Room): Promise<void> {
+  const minha = ++vezMicrofone;
+  const { Track } = await import("livekit-client");
+  await abrindo.get(r)?.catch(() => {}); // quem abre avisa o erro
+  const atual = () => (minha === vezMicrofone && r === sala ? r.localParticipant.getTrackPublication(Track.Source.Microphone)?.audioTrack : undefined);
+  if (!atual() || modoSom() !== "voz") return;
+  if (vozTratavel()) definirDe(r, { voz: "preparando" });
+  const tratamento = await tratamentoDaVoz(r);
+  const trilha = atual();
+  if (!trilha) return;
+  let tratada = false;
+  try {
+    if (tratamento) await trilha.setProcessor(tratamento);
+    else await trilha.stopProcessor();
+    tratada = !!tratamento;
+  } catch (e) {
+    if (atual() !== trilha) return;
+    recusarTratamento(e);
+  }
+  if (atual() !== trilha) return;
+  try {
+    // Sem o deviceId a lib ignora as outras opções de captura.
+    await trilha.restartTrack({ ...capturaMicrofone("voz", tratada), deviceId: trilha.getSourceTrackSettings().deviceId });
+  } catch (e) {
+    avisar("erro", erroAoEntrar(e));
+  }
+  if (atual() === trilha) definirDe(r, { voz: situacaoVoz(tratada) });
+}
+
+/** Liga ou desliga a supressão de ruído ou o nivelamento; com o microfone aberto, vale na hora. */
+export async function definirAjusteVoz(qual: keyof AjustesVoz, ligado: boolean): Promise<void> {
+  gravarAjusteVoz(qual, ligado);
+  if (sala) await trocarTratamento(sala);
 }
 
 function erroAoEntrar(e: unknown): string {
@@ -195,12 +326,12 @@ export async function entrarNaChamada(nomeSala: string): Promise<void> {
     r = new lk.Room({
       adaptiveStream: true,
       dynacast: true,
-      // voiceIsolation (ligado por padrão na lib) é o filtro agressivo que corta começo/fim de palavra e voz
-      // baixa; a supressão de ruído comum do navegador basta.
-      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: false },
+      audioCaptureDefaults: capturaMicrofone("voz", false),
     });
     sala = r;
     const atual = r;
+    // Baixa enquanto conecta, para o microfone já abrir com a voz tratada.
+    void tratamentoDaVoz(r);
     const sync = () => void sincronizar(atual);
     r.on(RoomEvent.ParticipantConnected, (p) => { void aplicarVolume(p); sync(); })
       .on(RoomEvent.ParticipantDisconnected, sync)
@@ -272,6 +403,7 @@ export async function definirModoSom(m: ModoSom): Promise<void> {
   const r = sala;
   if (!r) return;
   const { Track } = await import("livekit-client");
+  await abrindo.get(r)?.catch(() => {});
   const pub = r.localParticipant.getTrackPublication(Track.Source.Microphone);
   const aberto = r.localParticipant.isMicrophoneEnabled;
   try {

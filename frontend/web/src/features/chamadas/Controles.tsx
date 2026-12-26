@@ -2,13 +2,15 @@ import { ChevronDownIcon, type LucideIcon, MessageSquareIcon, MicIcon, MicOffIco
 import type { ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { alternarCamera, alternarMicrofone, alternarTela, definirModoSom, definirQualidadeCamera, type EstadoChamada, liberarSom, sairDaChamada } from "./estado";
 import {
-  definirQualidadeTela, ehModoSom, ehQualidadeCamera, ehQualidadeTela, QUALIDADES_CAMERA, QUALIDADES_TELA, useModoSom, useQualidadeCamera, useQualidadeTela,
+  alternarCamera, alternarMicrofone, alternarTela, definirAjusteVoz, definirModoSom, definirQualidadeCamera, type EstadoChamada, liberarSom, sairDaChamada, useEstadoChamada,
+} from "./estado";
+import {
+  definirQualidadeTela, ehModoSom, ehQualidadeCamera, ehQualidadeTela, QUALIDADES_CAMERA, QUALIDADES_TELA, useAjustesVoz, useModoSom, useQualidadeCamera, useQualidadeTela,
 } from "./qualidade";
 import { modoTela } from "./telaNoCelular";
 import { TelaPeloApp } from "./TelaPeloApp";
@@ -67,8 +69,29 @@ function GrupoOpcoes<T extends string>({ titulo, valor, opcoes, aviso, aoMudar }
 
 function OpcoesSom() {
   const modo = useModoSom();
-  return <GrupoOpcoes titulo={t.modoSom} valor={modo} aviso={t.modoSomAviso} opcoes={(["voz", "alta"] as const).map((m) => ({ valor: m, ...t.modos[m] }))}
-    aoMudar={(v) => { if (ehModoSom(v)) void definirModoSom(v); }} />;
+  return (
+    <>
+      <GrupoOpcoes titulo={t.modoSom} valor={modo} aviso={t.modoSomAviso} opcoes={(["voz", "alta"] as const).map((m) => ({ valor: m, ...t.modos[m] }))}
+        aoMudar={(v) => { if (ehModoSom(v)) void definirModoSom(v); }} />
+      {modo === "voz" && <><DropdownMenuSeparator /><OpcoesVoz /></>}
+    </>
+  );
+}
+
+function OpcoesVoz() {
+  const ajustes = useAjustesVoz();
+  const { voz } = useEstadoChamada();
+  return (
+    <>
+      <DropdownMenuGroup>
+        <DropdownMenuLabel>{t.tratamento}</DropdownMenuLabel>
+        {(["ruido", "nivel"] as const).map((a) => (
+          <DropdownMenuCheckboxItem key={a} checked={ajustes[a]} onCheckedChange={(v) => void definirAjusteVoz(a, v)}>{t.ajustesVoz[a]}</DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuGroup>
+      <p aria-live="polite" className="max-w-72 px-2 pt-1 pb-1.5 text-xs text-muted-foreground">{t.situacaoVoz[voz]}</p>
+    </>
+  );
 }
 
 function OpcoesCamera() {
