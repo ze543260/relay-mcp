@@ -7,6 +7,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -28,24 +30,43 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Tempo real em segundo plano (fase 3 do plano do app): um SSE de todas as salas (`sala=*`) enquanto o
  * app não está na tela. Menções e privadas notificam na hora; o resto agrupa por sala. Notificação fixa mínima.
+ * Com o app aberto ou sem rede não mantém conexão nenhuma: quem acorda o serviço é o Android.
  */
 class ServicoTempoReal : Service() {
     companion object {
         @Volatile var rodando = false
             private set
         private const val ID_FIXA = 4242
+        /** Maior id já recebido, aqui ou pelas telas: ao sair do app, o serviço continua exatamente daí. */
+        private val ultimo = AtomicLong(0)
+        private val refazer = MutableStateFlow(0)
+
+        fun viu(id: Long) { ultimo.accumulateAndGet(id, ::maxOf) }
+
+        /** Chamado de tempos em tempos (WorkManager): refaz a conexão que morreu sem ninguém avisar. */
+        fun conferir() { if (!RelayApi.streamDeFundoVivo()) refazer.update { it + 1 } }
 
         fun iniciar(ctx: Context) = runCatching {
             ContextCompat.startForegroundService(ctx, Intent(ctx, ServicoTempoReal::class.java))
         }
-        fun parar(ctx: Context) = ctx.stopService(Intent(ctx, ServicoTempoReal::class.java))
+        fun parar(ctx: Context) { ultimo.set(0); ctx.stopService(Intent(ctx, ServicoTempoReal::class.java)) }
     }
 
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -82,25 +103,50 @@ class ServicoTempoReal : Service() {
             .build()
     }
 
-    private fun status(texto: String) = runCatching { NotificationManagerCompat.from(this).notify(ID_FIXA, fixa(texto)) }
+    private var statusAtual = ""
+    private fun status(texto: String) {
+        if (texto == statusAtual) return
+        statusAtual = texto
+        runCatching { NotificationManagerCompat.from(this).notify(ID_FIXA, fixa(texto)) }
+    }
+
+    /** A rede em uso; muda ao trocar de Wi-Fi para dados, quando a conexão antiga já não serve. */
+    private fun redes(): Flow<Network?> = callbackFlow {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val ouvinte = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { trySend(network) }
+            override fun onLost(network: Network) { trySend(null) }
+        }
+        trySend(cm.activeNetwork)
+        cm.registerDefaultNetworkCallback(ouvinte)
+        awaitClose { cm.unregisterNetworkCallback(ouvinte) }
+    }
 
     private fun naTela() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 
     private suspend fun ouvir() {
         val c = Config(this).conexao.first() ?: return stopSelf()
         val api = RelayApi(c)
-        var ultimo = 0L
-        api.tempoReal("*") { ultimo }.collect { e ->
-            when (e) {
-                Evento.Conectado -> status("Conectado")
-                is Evento.Reconectando -> status("Sem conexão; tentando de novo em ${e.emSegundos} s")
-                Evento.SemAcesso -> { status("Token revogado"); stopSelf() }
-                is Evento.Nova -> {
-                    ultimo = maxOf(ultimo, e.m.id)
-                    receber(c.nome, e.m)
-                }
-                else -> Unit
+        val naTela = ProcessLifecycleOwner.get().lifecycle.currentStateFlow.map { it.isAtLeast(Lifecycle.State.STARTED) }
+        combine(naTela, redes(), refazer, ::Triple).distinctUntilChanged().collectLatest { (tela, rede, _) ->
+            when {
+                tela -> pendentes.clear()  // as telas já ouvem tudo ao vivo
+                rede == null -> status("Sem conexão")  // sem insistir: o Android avisa quando a rede voltar
+                else -> escutar(api, c.nome)
             }
+        }
+    }
+
+    private suspend fun escutar(api: RelayApi, eu: String) = api.tempoReal("*", fundo = true) { ultimo.get() }.collect { e ->
+        when (e) {
+            Evento.Conectado -> status("Conectado")
+            is Evento.Reconectando -> status("Sem conexão; tentando de novo")
+            Evento.SemAcesso -> { status("Token revogado"); stopSelf() }
+            is Evento.Nova -> {
+                viu(e.m.id)
+                receber(eu, e.m)
+            }
+            else -> Unit
         }
     }
 

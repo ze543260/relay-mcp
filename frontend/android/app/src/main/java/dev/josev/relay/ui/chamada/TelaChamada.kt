@@ -105,6 +105,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.josev.relay.chamadas.Chamadas
 import dev.josev.relay.chamadas.EstadoChamada
 import dev.josev.relay.chamadas.Fase
+import dev.josev.relay.chamadas.ModoSom
 import dev.josev.relay.chamadas.Pessoa
 import dev.josev.relay.chamadas.PreferenciasChamada
 import dev.josev.relay.chamadas.QualidadeTela
@@ -129,7 +130,8 @@ fun TelaChamada(aoRecolher: () -> Unit) {
     var cheia by rememberSaveable { mutableStateOf(false) }
 
     val v = LocalView.current
-    DisposableEffect(v) { v.keepScreenOn = true; onDispose { v.keepScreenOn = false } }
+    // Numa chamada só de voz a tela apaga sozinha, que é o que mais economiza; a chamada segue pelo serviço.
+    DisposableEffect(v, ch.comVideo) { v.keepScreenOn = ch.comVideo; onDispose { v.keepScreenOn = false } }
 
     // As dos outros primeiro; a minha só aparece como aviso (a prévia da própria tela vira espelho infinito).
     val telas = ch.pessoas.filter { it.tela != null }.sortedBy { it.eu }
@@ -334,7 +336,7 @@ private fun Controles(ch: EstadoChamada, aoTela: () -> Unit, aoSom: () -> Unit) 
             if (ch.compartilhando) "Parar de compartilhar a tela" else "Compartilhar a tela", pronto,
             if (ch.compartilhando) cores.primary else cores.surfaceContainerHigh, if (ch.compartilhando) cores.onPrimary else cores.onSurface,
             if (ch.compartilhando) Chamadas::pararTela else aoTela)
-        Controle(iconeSaida(ch.saidaAtual), "Som", "Escolher onde sai o som", pronto, cores.surfaceContainerHigh, cores.onSurface, aoSom)
+        Controle(if (ch.somAlto) Icons.Filled.Headphones else iconeSaida(ch.saidaAtual), "Som", "Escolher a saída e a qualidade do som", pronto, cores.surfaceContainerHigh, cores.onSurface, aoSom)
         Controle(Icons.Filled.CallEnd, "Sair", "Sair da chamada", true, cores.error, cores.onError, Chamadas::sair)
     }
 }
@@ -415,9 +417,17 @@ private fun FolhaTela(ch: EstadoChamada, aoFechar: () -> Unit) {
 }
 
 @Composable
-private fun FolhaSom(ch: EstadoChamada, aoFechar: () -> Unit) = Folha("Onde sai o som", aoFechar) {
-    if (ch.saidas.isEmpty()) Text("Nenhuma saída de som encontrada.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-    ch.saidas.forEach { s -> Opcao(s.tipo == ch.saidaAtual, s.nome, null, iconeSaida(s.tipo)) { Chamadas.escolherSaida(s); aoFechar() } }
+private fun FolhaSom(ch: EstadoChamada, aoFechar: () -> Unit) = Folha("Som da chamada", aoFechar) {
+    val ctx = LocalContext.current
+    val modo = remember { PreferenciasChamada(ctx).modoSom }
+    ModoSom.entries.forEach { m -> Opcao(m == modo, m.rotulo, m.detalhe) { Chamadas.definirModoSom(m); aoFechar() } }
+    Text(if (modo == ModoSom.ALTA && !ch.somAlto) "Sem fone, esta chamada está em Voz. Conecte um e toque em Alta qualidade."
+        else "Trocar reconecta você por um instante e desliga sua câmera e sua tela.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+    Text("Onde sai o som", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp).semantics { heading() })
+    if (ch.somAlto) Text("No fone conectado. Em alta qualidade, quem escolhe é o Android.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    else if (ch.saidas.isEmpty()) Text("Nenhuma saída de som encontrada.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!ch.somAlto) ch.saidas.forEach { s -> Opcao(s.tipo == ch.saidaAtual, s.nome, null, iconeSaida(s.tipo)) { Chamadas.escolherSaida(s); aoFechar() } }
 }
 
 @Composable

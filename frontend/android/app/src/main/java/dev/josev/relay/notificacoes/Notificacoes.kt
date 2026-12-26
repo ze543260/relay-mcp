@@ -113,7 +113,7 @@ class VerificarMensagens(ctx: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result {
         // App aberto na tela: o stream ao vivo já mostra tudo. Tempo real ligado: o serviço já notifica.
         if (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return Result.success()
-        if (ServicoTempoReal.rodando) return Result.success()
+        if (ServicoTempoReal.rodando) { ServicoTempoReal.conferir(); return Result.success() }
         val config = Config(applicationContext)
         val c = config.conexao.first() ?: return Result.success()
         val api = RelayApi(c)

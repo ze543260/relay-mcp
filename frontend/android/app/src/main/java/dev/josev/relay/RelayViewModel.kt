@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import dev.josev.relay.dados.Agente
 import dev.josev.relay.dados.Conexao
@@ -99,7 +100,7 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
     private var api: RelayApi? = null
     private var stream: Job? = null
     private var periodico: Job? = null
-    private var periodicoChamadas: Job? = null
+    private var selos: Job? = null
     /** Com o app aberto: ouve todas as salas só pra avisos e selos (o serviço cala quando a tela está à vista). */
     private var geral: Job? = null
     private var ultimoGeral = 0L
@@ -175,14 +176,15 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
         abrirGeral()
         periodico?.cancel()
         periodico = viewModelScope.launch {
-            while (isActive) { atualizarListas(); delay(30_000) }
-        }
-        periodicoChamadas?.cancel()
-        periodicoChamadas = viewModelScope.launch {
-            while (isActive) {
-                val naTela = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
-                if (naTela && !atualizarChamadas()) break
-                delay(10_000)
+            var temChamadas = true
+            // Só com o app na tela, e tudo no mesmo instante: cada consulta solta mantém o rádio ligado por vários segundos.
+            ProcessLifecycleOwner.get().repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                var vez = 0
+                while (isActive) {
+                    if (temChamadas) temChamadas = atualizarChamadas()
+                    if (vez++ % 2 == 0) atualizarListas()
+                    delay(30_000)
+                }
             }
         }
         if (!silencioso) Unit
@@ -192,7 +194,7 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
         dev.josev.relay.notificacoes.Notificacoes.cancelarAgenda(getApplication())
         dev.josev.relay.notificacoes.ServicoTempoReal.parar(getApplication())
         dev.josev.relay.chamadas.Chamadas.sair()
-        stream?.cancel(); periodico?.cancel(); periodicoChamadas?.cancel(); geral?.cancel()
+        stream?.cancel(); periodico?.cancel(); selos?.cancel(); geral?.cancel()
         val anterior = api
         api = null
         viewModelScope.launch { config.sair(); runCatching { anterior?.encerrarSessao() } }
@@ -221,10 +223,25 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun atualizarListas() {
         val a = api ?: return
         runCatching { a.meuStatus() }.onSuccess(::guardarStatus)
-        runCatching { a.salas() }.onSuccess { s -> _estado.update { it.copy(salas = s) } }
+        runCatching { a.salas() }.onSuccess(::guardarSalas)
         runCatching { a.agentes() }.onSuccess { ag -> _estado.update { it.copy(agentes = ag) } }
         runCatching { a.espacos() }.onSuccess { e -> _estado.update { it.copy(espacos = e) } }
         runCatching { a.canais() }.onSuccess { c -> _estado.update { it.copy(canais = c) } }
+    }
+
+    private fun guardarSalas(s: List<dev.josev.relay.dados.Sala>) {
+        _estado.update { it.copy(salas = s) }
+        s.maxOfOrNull { it.ultimoId ?: 0L }?.let(dev.josev.relay.notificacoes.ServicoTempoReal::viu)
+    }
+
+    /** Selos da gaveta depois de uma mensagem: uma rajada vira uma consulta só. */
+    private fun atualizarSelos() {
+        if (selos?.isActive == true) return
+        selos = viewModelScope.launch {
+            delay(2_000)
+            val a = api ?: return@launch
+            runCatching { a.salas() }.onSuccess(::guardarSalas)
+        }
     }
 
     // --- chamadas --------------------------------------------------------------
@@ -325,7 +342,9 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
             a.tempoReal("*") { ultimoGeral }.collect { e ->
                 if (e !is Evento.Nova) return@collect
                 ultimoGeral = maxOf(ultimoGeral, e.m.id)
+                dev.josev.relay.notificacoes.ServicoTempoReal.viu(e.m.id)
                 val m = e.m
+                if (m.de == "relay" && m.texto.startsWith("📞")) atualizarChamadas() // começou ou acabou: não espera a próxima consulta
                 val s = _estado.value
                 val eu = s.conexao?.nome ?: return@collect
                 if (m.sala == null || m.sala == s.sala || m.de == eu || m.de == "relay") return@collect
@@ -334,7 +353,7 @@ class RelayViewModel(app: Application) : AndroidViewModel(app) {
                     val antes = st.toast?.takeIf { it.sala == m.sala }
                     st.copy(toast = Toast(m.id, m.sala, m.de, m.texto, mencao || antes?.mencao == true, (antes?.quantas ?: 0) + 1))
                 }
-                atualizarListas()  // selos da gaveta
+                atualizarSelos()
             }
         }
     }

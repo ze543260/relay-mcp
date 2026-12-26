@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.display.DisplayManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
@@ -20,14 +23,19 @@ import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.AudioTrackPublishOptions
 import io.livekit.android.room.participant.BackupVideoCodec
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.participant.RemoteParticipant
+import io.livekit.android.room.participant.VideoTrackPublishDefaults
 import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.CustomVideoPreset
 import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalScreencastVideoTrack
+import io.livekit.android.room.track.LocalTrackPublication
 import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
@@ -35,6 +43,7 @@ import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoCaptureParameter
 import io.livekit.android.room.track.VideoCodec
 import io.livekit.android.room.track.VideoEncoding
+import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +60,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -84,8 +95,12 @@ data class EstadoChamada(
     val transcricao: Transcricao? = null,
     val saidas: List<Saida> = emptyList(),
     val saidaAtual: Saida.Tipo? = null,
+    /** Esta chamada está em [ModoSom.ALTA]; sem fone ela fica em voz, mesmo com a alta escolhida. */
+    val somAlto: Boolean = false,
 ) {
     val ativa get() = fase != Fase.OCIOSA
+    /** Há vídeo para ver: a minha câmera, a de alguém ou a tela de alguém. */
+    val comVideo get() = pessoas.any { it.camera != null || (it.tela != null && !it.eu) }
 }
 
 /**
@@ -116,6 +131,13 @@ object Chamadas {
     private var tela: LocalScreencastVideoTrack? = null
     private var somTela: ScreenAudioCapturer? = null
     private var iniciandoTela = false
+    /** Abrir, fechar e republicar o microfone, um de cada vez. */
+    private val microfone = Mutex()
+    /** Tirou o fone em alta qualidade: o som vai para o alto-falante e voltaria como eco. */
+    private val aoMudarFone = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(novos: Array<out AudioDeviceInfo>) = ajustarFiltros()
+        override fun onAudioDevicesRemoved(tirados: Array<out AudioDeviceInfo>) = ajustarFiltros()
+    }
 
     private fun tem(permissao: String) = ContextCompat.checkSelfPermission(ctx, permissao) == PackageManager.PERMISSION_GRANTED
 
@@ -128,14 +150,25 @@ object Chamadas {
         sair()
         ctx = contexto.applicationContext
         prefs = PreferenciasChamada(ctx)
+        ligar(relay, sala, titulo, comMicrofone = true)
+    }
+
+    private fun ligar(relay: RelayApi, sala: String, titulo: String, comMicrofone: Boolean) {
+        val alta = prefs.modoSom == ModoSom.ALTA && Som.temFone(ctx)
         api = relay
-        _estado.value = EstadoChamada(fase = Fase.CONECTANDO, sala = sala, titulo = titulo)
+        _estado.value = EstadoChamada(fase = Fase.CONECTANDO, sala = sala, titulo = titulo, somAlto = alta)
         ServicoChamada.iniciar(ctx)
         entrada = escopo.launch {
             try {
                 val e = relay.entrarNaChamada(sala)
-                val r = LiveKit.create(ctx, RoomOptions(adaptiveStream = true, dynacast = true))
+                val r = LiveKit.create(ctx, RoomOptions(
+                    adaptiveStream = true, dynacast = true,
+                    audioTrackCaptureDefaults = if (alta) Som.SEM_FILTROS else Som.VOZ,
+                    audioTrackPublishDefaults = if (alta) Som.ENVIO_ALTA else Som.ENVIO_VOZ,
+                    videoTrackCaptureDefaults = LocalVideoTrackOptions(captureParams = CAPTURA_CAMERA),
+                ), Som.sobrescritas(alta))
                 room = r
+                if (alta) ctx.getSystemService(AudioManager::class.java).registerAudioDeviceCallback(aoMudarFone, null)
                 eventos = escopo.launch { r.events.collect { ev -> if (r === room) aoEvento(r, ev) } }
                 r.connect(relay.urlLiveKit(e.url), e.token)
                 r.audioSwitchHandler?.registerAudioDeviceChangeListener { lista, escolhida -> escopo.launch { if (r === room) guardarSaidas(lista, escolhida) } }
@@ -143,7 +176,8 @@ object Chamadas {
                 r.remoteParticipants.values.forEach(::aplicarVolume)
                 sincronizar(r)
                 // Sem microfone a pessoa fica só ouvindo; pode liberar depois pelo botão.
-                if (tem(Manifest.permission.RECORD_AUDIO)) abrirMicrofone(r) else _avisos.tryEmit("Você entrou só ouvindo: o Relay está sem acesso ao microfone.")
+                if (!comMicrofone) return@launch
+                if (tem(Manifest.permission.RECORD_AUDIO)) microfone.withLock { abrirMicrofone(r) } else _avisos.tryEmit("Você entrou só ouvindo: o Relay está sem acesso ao microfone.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -168,14 +202,19 @@ object Chamadas {
     }
 
     private fun encerrar() {
+        api = null
+        _estado.value = EstadoChamada()
+        soltarSala()
+        if (::ctx.isInitialized) ServicoChamada.parar(ctx)
+    }
+
+    private fun soltarSala() {
         val r = room
         room = null
         eventos?.cancel(); eventos = null
         soltarTela()
-        api = null
-        _estado.value = EstadoChamada()
-        if (::ctx.isInitialized) ServicoChamada.parar(ctx)
         if (r != null) {
+            ctx.getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(aoMudarFone)
             runCatching { r.disconnect() }
             // As telas ainda estão largando os vídeos: os recursos nativos saem um instante depois.
             escopo.launch { delay(1_000); runCatching { r.release() } }
@@ -260,15 +299,64 @@ object Chamadas {
     }
 
     fun alternarMicrofone() = naChamada("Não deu para mudar o microfone.") { r ->
-        if (r.localParticipant.aberta(Track.Source.MICROPHONE)) r.localParticipant.setMicrophoneEnabled(false) else abrirMicrofone(r)
+        microfone.withLock {
+            if (r.localParticipant.aberta(Track.Source.MICROPHONE)) r.localParticipant.setMicrophoneEnabled(false) else abrirMicrofone(r)
+        }
+    }
+
+    private fun trilhaMicrofone(r: Room) = r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack
+
+    /** Troca os filtros na hora e republica, que é o único jeito de mudar taxa e DTX. Microfone fechado continua fechado. */
+    private suspend fun republicarMicrofone(r: Room, filtros: LocalAudioTrackOptions, envio: AudioTrackPublishDefaults) = microfone.withLock {
+        val mic = trilhaMicrofone(r) ?: return@withLock
+        val fechado = !r.localParticipant.aberta(Track.Source.MICROPHONE)
+        mic.applyOptions(filtros).onFailure { Log.w(TAG, "filtros não mudaram", it) }
+        r.localParticipant.unpublishTrack(mic, stopOnUnpublish = false)
+        if (!r.localParticipant.publishAudioTrack(mic, AudioTrackPublishOptions(base = envio))) throw IOException("microfone não republicado")
+        if (fechado) (r.localParticipant.getTrackPublication(Track.Source.MICROPHONE) as? LocalTrackPublication)?.muted = true
+    }
+
+    private fun ajustarFiltros() {
+        val r = room ?: return
+        if (_estado.value.somAlto) trilhaMicrofone(r)?.applyOptions(if (Som.temFone(ctx)) Som.SEM_FILTROS else Som.VOZ)
+    }
+
+    /**
+     * Captura e saída de som nascem com a conexão: trocar o modo reconecta a pessoa por um instante. A chamada segue
+     * para os outros; câmera e tela precisam ser religadas.
+     */
+    fun definirModoSom(m: ModoSom) {
+        prefs.modoSom = m
+        val e = _estado.value
+        val relay = api ?: return
+        if (e.fase != Fase.CONECTADA || (m == ModoSom.ALTA && Som.temFone(ctx)) == e.somAlto) return
+        entrada?.cancel()
+        soltarSala()
+        ServicoChamada.atualizar(camera = false, tela = false)
+        ligar(relay, e.sala, e.titulo, comMicrofone = e.microfone)
     }
 
     fun alternarCamera() = naChamada("Não deu para ligar a câmera.") { r ->
         val ligar = !r.localParticipant.aberta(Track.Source.CAMERA)
-        if (ligar) ServicoChamada.atualizar(camera = true)
+        if (ligar) {
+            r.videoTrackPublishDefaults = envioCamera()
+            ServicoChamada.atualizar(camera = true)
+        }
         if (!r.localParticipant.setCameraEnabled(ligar) && ligar) throw IOException("câmera não publicada")
         if (!ligar) ServicoChamada.atualizar(camera = false)
     }
+
+    /**
+     * 540p a 24 quadros: no tamanho em que a câmera aparece quase não muda, e gasta bem menos que os 720p a 30 do SDK.
+     * H.264 vai pelo codificador do aparelho; VP8 costuma ir pelo processador.
+     */
+    private val CAPTURA_CAMERA = VideoCaptureParameter(960, 540, 24)
+    private fun envioCamera() = VideoTrackPublishDefaults(
+        videoEncoding = VideoEncoding(900_000, CAPTURA_CAMERA.maxFps),
+        simulcastLayers = listOf(VideoPreset169.H180),
+        videoCodec = (if (h264PorHardware) VideoCodec.H264 else VideoCodec.VP8).codecName,
+        backupCodec = if (h264PorHardware) BackupVideoCodec(VideoCodec.VP8.codecName) else null,
+    )
 
     fun virarCamera() = naChamada("Não deu para virar a câmera.") { r ->
         val trilha = r.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? LocalVideoTrack ?: return@naChamada
@@ -370,8 +458,8 @@ object Chamadas {
 
     /** O som dos apps (vídeo, música, jogo) entra misturado no microfone: com ele fechado, também não vai. */
     @SuppressLint("MissingPermission")
-    private fun ligarSomDoAparelho(r: Room, trilha: LocalScreencastVideoTrack) {
-        val mic = r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack
+    private suspend fun ligarSomDoAparelho(r: Room, trilha: LocalScreencastVideoTrack) {
+        val mic = trilhaMicrofone(r)
         val captura = if (mic != null && tem(Manifest.permission.RECORD_AUDIO)) ScreenAudioCapturer.createFromScreenShareTrack(trilha) else null
         if (mic == null || captura == null) {
             _avisos.tryEmit("A tela está indo sem o som do aparelho: abra o microfone e compartilhe de novo.")
@@ -379,13 +467,24 @@ object Chamadas {
         }
         mic.setAudioBufferCallback(captura)
         somTela = captura
+        if (_estado.value.somAlto) return
+        try {
+            republicarMicrofone(r, Som.COM_MUSICA, Som.ENVIO_ALTA)
+        } catch (e: IOException) {
+            Log.w(TAG, "som do aparelho com a qualidade de voz", e) // a tela já está no ar: não derruba por isso
+            microfone.withLock { abrirMicrofone(r) }
+        }
     }
 
     fun pararTela() {
         val r = room ?: return
+        val tinhaSom = somTela != null
         soltarTela()
         ServicoChamada.atualizar(tela = false)
         sincronizar(r)
+        if (tinhaSom && !_estado.value.somAlto) naChamada("Não deu para voltar o microfone: feche e abra de novo.") {
+            republicarMicrofone(it, Som.VOZ, Som.ENVIO_VOZ)
+        }
     }
 
     private fun soltarTela() {
@@ -393,7 +492,7 @@ object Chamadas {
         tela = null
         val r = room
         somTela?.let { captura ->
-            runCatching { (r?.localParticipant?.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.setAudioBufferCallback(null) }
+            runCatching { r?.let(::trilhaMicrofone)?.setAudioBufferCallback(null) }
             runCatching { captura.releaseAudioResources() }
         }
         somTela = null
