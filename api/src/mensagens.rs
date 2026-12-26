@@ -38,6 +38,8 @@ const ESPERA_MAX: f64 = 300.0;
 const LOTE: i64 = 200;
 const SSE_VIDA: Duration = Duration::from_secs(1800);
 const SSE_PING: Duration = Duration::from_secs(15);
+/// Teto do `ping` pedido: acima disso, as operadoras de celular começam a derrubar a conexão parada.
+const SSE_PING_MAX: i64 = 300;
 const COLUNAS: &str = "id, de, para, texto, criado, client_id, reply_to, editado";
 
 static ID_ARQUIVO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w-]{16,64}$").expect("regex de anexo"));
@@ -747,6 +749,11 @@ async fn mensagens(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> R
 
 // ---------- SSE ----------
 
+/// `ping=<segundos>`: o app fora da tela pede um intervalo longo, porque cada ping acorda o rádio do celular.
+fn intervalo_ping(pedido: Option<i64>) -> Duration {
+    pedido.map_or(SSE_PING, |s| Duration::from_secs(s.clamp(SSE_PING.as_secs() as i64, SSE_PING_MAX) as u64))
+}
+
 fn evento_json(nome: &str, dados: &Value) -> Event {
     Event::default().event(nome).data(dados.to_string())
 }
@@ -761,6 +768,7 @@ async fn stream(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     }
     .filter(|d| *d != 0);
     let todas = q.ligado("todas");
+    let intervalo = intervalo_ping(q.inteiro("ping")?);
     let eu_q = q.texto("eu");
     let s2 = sala.clone();
     let (quem, p, eu, ultimo_evento, maior) = com_quem(&e, h, Method::GET, move |con, quem, p| {
@@ -785,7 +793,7 @@ async fn stream(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     let estado = Arc::clone(&e);
     tokio::spawn(async move {
         let _vaga = vaga;
-        let r = laco_sse(&estado, tx, Arc::new(quem), Arc::new(p), sala, eu, todas, depois, ultimo_evento).await;
+        let r = laco_sse(&estado, tx, Arc::new(quem), Arc::new(p), sala, eu, todas, depois, ultimo_evento, intervalo).await;
         if let Err(err) = r {
             tracing::debug!("sse terminou: {}", err.detalhe);
         }
@@ -805,7 +813,7 @@ async fn enviar(tx: &Saida, ev: Event) -> Resultado<()> {
 
 #[allow(clippy::too_many_arguments)]
 async fn laco_sse(e: &Arc<Estado>, tx: Saida, quem: Arc<Quem>, p: Arc<Perfil>, sala: String, eu: Option<String>, todas: bool,
-                  mut depois: i64, mut ultimo_evento: i64) -> Resultado<()> {
+                  mut depois: i64, mut ultimo_evento: i64, intervalo: Duration) -> Resultado<()> {
     let geral = sala == "*";
     enviar(&tx, Event::default().retry(Duration::from_millis(3000))).await?;
     let fim = Instant::now() + SSE_VIDA;
@@ -883,13 +891,13 @@ async fn laco_sse(e: &Arc<Estado>, tx: Saida, quem: Arc<Quem>, p: Arc<Perfil>, s
         if !msgs.is_empty() || houve_eventos {
             continue;
         }
-        if ping.elapsed() > SSE_PING {
+        if ping.elapsed() >= intervalo {
             enviar(&tx, Event::default().comment("ping")).await?;
             ping = Instant::now();
         }
         // Acorda a tempo de apagar o "digitando" que expira.
         let teto = match e.tempo_real.proxima_expiracao(&sala) {
-            None => SSE_PING,
+            None => intervalo.saturating_sub(ping.elapsed()),
             Some(d) => (d + Duration::from_millis(50)).clamp(Duration::from_millis(200), SSE_PING),
         };
         tokio::select! {
@@ -903,6 +911,12 @@ async fn laco_sse(e: &Arc<Estado>, tx: Saida, quem: Arc<Quem>, p: Arc<Perfil>, s
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn ping_pedido_fica_na_faixa() {
+        let s = |p| intervalo_ping(p).as_secs();
+        assert_eq!([s(None), s(Some(240)), s(Some(1)), s(Some(-5)), s(Some(9999))], [15, 240, 15, 15, 300]);
+    }
 
     #[test]
     fn mencao_com_fronteira() {
