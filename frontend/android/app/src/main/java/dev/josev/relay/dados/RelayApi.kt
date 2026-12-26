@@ -1,5 +1,6 @@
 package dev.josev.relay.dados
 
+import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -11,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -18,9 +20,13 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -50,7 +56,7 @@ class RelayApi(private val conexao: Conexao) {
                 .header("User-Agent", AGENTE_USUARIO).header("X-Relay", "1")
                 .post(semCredencial.corpo(mapOf("usuario" to usuario, "senha" to senha))).build()
             return withContext(Dispatchers.IO) {
-                semCredencial.http.newCall(req).execute().use { r ->
+                http.newCall(req).execute().use { r ->
                     val texto = r.body.string()
                     if (!r.isSuccessful) throw semCredencial.erroDe(r.code, texto, r.header("Retry-After"))
                     val sid = okhttp3.Cookie.parseAll(req.url, r.headers).firstOrNull { it.name == COOKIE }?.value
@@ -62,6 +68,38 @@ class RelayApi(private val conexao: Conexao) {
 
         private const val COOKIE = "relay_sessao"
 
+        /** Intervalo do sinal de vida com o app fora da tela, em segundos. Cada um acorda o rádio do celular. */
+        private const val PING_FUNDO = 240L
+
+        /** Um cliente para o app inteiro: telas, serviço e tarefas usam as mesmas conexões, sem repetir o TLS. */
+        private val http = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 }) // os streams abertos contam no limite
+            .build()
+        // SSE: o servidor manda ping a cada 15 s, então 45 s sem nada = conexão morta.
+        private val httpSse = http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build()
+        private val httpSseFundo = http.newBuilder().readTimeout(PING_FUNDO + 60, TimeUnit.SECONDS)
+            .addNetworkInterceptor { c -> c.proceed(c.request()).let { r -> r.newBuilder().body(CorpoVigiado(r.body)).build() } }
+            .build()
+
+        @Volatile private var ultimoSinal = 0L
+        /**
+         * O stream de segundo plano recebeu algo há pouco? Conta o tempo com o aparelho dormindo, que o limite de
+         * leitura do OkHttp não enxerga: é como se descobre uma conexão que a operadora derrubou em silêncio.
+         */
+        fun streamDeFundoVivo() = SystemClock.elapsedRealtime() - ultimoSinal < (2 * PING_FUNDO + 60) * 1000
+
+        private class CorpoVigiado(private val corpo: ResponseBody) : ResponseBody() {
+            private val fonte = object : ForwardingSource(corpo.source()) {
+                override fun read(sink: Buffer, byteCount: Long) =
+                    super.read(sink, byteCount).also { ultimoSinal = SystemClock.elapsedRealtime() }
+            }.buffer()
+            override fun contentType() = corpo.contentType()
+            override fun contentLength() = corpo.contentLength()
+            override fun source() = fonte
+        }
+
         /** Auditoria de aparelhos (perfil → Acesso): versão do app, modelo e Android. */
         private val AGENTE_USUARIO = "Relay-Android/${dev.josev.relay.BuildConfig.VERSION_NAME} " +
             "(${android.os.Build.MODEL.replace(Regex("[;()]"), " ").trim()}; Android ${android.os.Build.VERSION.RELEASE})"
@@ -69,12 +107,6 @@ class RelayApi(private val conexao: Conexao) {
 
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
     private val base: HttpUrl = conexao.url.trimEnd('/').toHttpUrl()
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
-    // SSE: o servidor manda ping a cada 15 s, então 45 s sem nada = conexão morta.
-    private val httpSse = http.newBuilder().readTimeout(45, TimeUnit.SECONDS).build()
     private val tipoJson = "application/json".toMediaType()
 
     private fun url(caminho: String, vararg q: Pair<String, Any?>): HttpUrl =
@@ -250,13 +282,17 @@ class RelayApi(private val conexao: Conexao) {
         executar(pedido(url("mensagens/$id")).delete().build())
     }
 
-    /** Stream da sala; reconecta sozinho (Last-Event-ID) com backoff até cancelar o Flow. */
-    fun tempoReal(sala: String, depois: () -> Long): Flow<Evento> = flow {
+    /**
+     * Stream da sala; reconecta sozinho (Last-Event-ID) com backoff até cancelar o Flow.
+     * `fundo`: app fora da tela, com sinal de vida e novas tentativas espaçados para o aparelho dormir.
+     */
+    fun tempoReal(sala: String, fundo: Boolean = false, depois: () -> Long): Flow<Evento> = flow {
+        val teto = if (fundo) 300 else 30
         var falhas = 0
         while (true) {
             var conectou = false
             var semAcesso = false
-            sse(sala, depois()).collect { e ->
+            sse(sala, depois(), fundo).collect { e ->
                 when (e) {
                     Evento.Conectado -> { conectou = true; falhas = 0 }
                     Evento.SemAcesso -> semAcesso = true
@@ -266,18 +302,18 @@ class RelayApi(private val conexao: Conexao) {
             }
             if (semAcesso) return@flow
             if (!conectou) falhas++
-            val espera = min(30, 1 shl min(falhas, 5))
+            val espera = min(teto, 1 shl min(falhas, 9))
             emit(Evento.Reconectando(espera))
             delay(espera * 1000L)
         }
     }
 
-    private fun sse(sala: String, depois: Long): Flow<Evento> = callbackFlow {
-        val req = pedido(url("mensagens/stream", "sala" to sala, "eu" to conexao.nome, "todas" to 1))
+    private fun sse(sala: String, depois: Long, fundo: Boolean): Flow<Evento> = callbackFlow {
+        val req = pedido(url("mensagens/stream", "sala" to sala, "eu" to conexao.nome, "todas" to 1, "ping" to PING_FUNDO.takeIf { fundo }))
             .header("Last-Event-ID", depois.toString())
             .header("Accept", "text/event-stream")
             .build()
-        val fonte = EventSources.createFactory(httpSse).newEventSource(req, object : EventSourceListener() {
+        val fonte = EventSources.createFactory(if (fundo) httpSseFundo else httpSse).newEventSource(req, object : EventSourceListener() {
             override fun onOpen(eventSource: EventSource, response: Response) { trySend(Evento.Conectado) }
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
                 when (type) {

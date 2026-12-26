@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -84,6 +83,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -641,15 +641,18 @@ private fun Digitando(nomes: List<String>) {
 @Composable
 private fun Pontos() {
     val cor = MaterialTheme.colorScheme.onSurfaceVariant
-    val anda = movimentoLigado()
-    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "pontos")
-    val fase by t.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.LinearEasing)), label = "fase")
+    // Lida só ao desenhar: cada quadro move os pontos sem recompor a tela. Sem animações no sistema, nem começa.
+    val fase = if (!movimentoLigado()) null else androidx.compose.animation.core.rememberInfiniteTransition(label = "pontos")
+        .animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.LinearEasing)), label = "fase")
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         repeat(3) { i ->
-            // Cada ponto sobe no seu terço do ciclo.
-            val x = ((fase - i * 0.125f + 1f) % 1f)
-            val sobe = if (anda && x < 0.3f) kotlin.math.sin(x / 0.3f * Math.PI).toFloat() else 0f
-            Box(Modifier.offset(y = (-3 * sobe).dp).size(5.dp).background(cor.copy(alpha = 0.5f + 0.5f * sobe), CircleShape))
+            Box(Modifier.size(5.dp).graphicsLayer {
+                // Cada ponto sobe no seu terço do ciclo.
+                val x = fase?.let { (it.value - i * 0.125f + 1f) % 1f } ?: 1f
+                val sobe = if (x < 0.3f) kotlin.math.sin(x / 0.3f * Math.PI).toFloat() else 0f
+                translationY = -3.dp.toPx() * sobe
+                alpha = 0.5f + 0.5f * sobe
+            }.background(cor, CircleShape))
         }
     }
 }

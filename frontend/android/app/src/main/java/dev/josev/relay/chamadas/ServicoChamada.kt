@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -39,6 +40,8 @@ class ServicoChamada : Service() {
         private const val ACAO_PARAR_TELA = "dev.josev.relay.PARAR_TELA"
         private const val ACAO_SAIR = "dev.josev.relay.SAIR"
         const val EXTRA_ABRIR = "abrir_chamada"
+        /** Rede de segurança: nenhuma chamada segura o aparelho acordado para sempre. */
+        private const val LIMITE_ACORDADO = 8 * 60 * 60 * 1000L
 
         private var vivo: ServicoChamada? = null
 
@@ -63,6 +66,14 @@ class ServicoChamada : Service() {
     private var comCamera = false
     private var comTela = false
     private var tipoAtual = -1
+    private val energia by lazy { getSystemService(PowerManager::class.java) }
+    /** A tela pode apagar numa chamada de voz; o processador precisa continuar atendendo a rede. */
+    private val acordado by lazy { energia.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "relay:chamada").apply { setReferenceCounted(false) } }
+    /** No ouvido, a tela apaga encostada no rosto. */
+    private val noOuvido by lazy {
+        if (!energia.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) null
+        else energia.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "relay:ouvido").apply { setReferenceCounted(false) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,6 +83,12 @@ class ServicoChamada : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CANAL, "Chamada em andamento", NotificationManager.IMPORTANCE_LOW))
         mostrar()
+        acordado.acquire(LIMITE_ACORDADO)
+        escopo.launch {
+            Chamadas.estado.map { it.ativa && it.saidaAtual == Saida.Tipo.OUVIDO && !it.comVideo }.distinctUntilChanged().collect { encostar ->
+                if (encostar) noOuvido?.acquire(LIMITE_ACORDADO) else soltarOuvido()
+            }
+        }
         escopo.launch {
             Chamadas.estado.map { listOf(it.fase, it.titulo, it.pessoas.size, it.microfone, it.compartilhando) }.distinctUntilChanged()
                 .collect { if (Chamadas.estado.value.ativa) mostrar() }
@@ -93,8 +110,12 @@ class ServicoChamada : Service() {
     override fun onDestroy() {
         if (vivo === this) vivo = null
         escopo.cancel()
+        soltarOuvido()
+        if (acordado.isHeld) acordado.release()
         super.onDestroy()
     }
+
+    private fun soltarOuvido() { noOuvido?.let { if (it.isHeld) it.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY) } }
 
     private fun tem(permissao: String) = ContextCompat.checkSelfPermission(this, permissao) == PackageManager.PERMISSION_GRANTED
 

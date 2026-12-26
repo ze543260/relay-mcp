@@ -16,6 +16,12 @@ enum class QualidadeTela(
     FLUIDO("Fluido", "até 1080p · 60 fps", 1920, 1080, 60, 4_500_000, false),
 }
 
+/** Som da chamada, com os nomes do web. */
+enum class ModoSom(val rotulo: String, val detalhe: String) {
+    VOZ("Voz", "Tira ruído e eco. Para conversar."),
+    ALTA("Alta qualidade", "Sem filtros, para música e voz com som cheio. Só com fone; no Bluetooth, usa o microfone do celular."),
+}
+
 /** Tamanho da captura (maior lado, menor lado): cabe no teto da qualidade, mantém a proporção e nunca amplia.
  * Múltiplo de 4: a camada menor tem a metade, e o codificador do aparelho recusa medida ímpar. */
 fun tamanhoCaptura(largura: Int, altura: Int, q: QualidadeTela): Pair<Int, Int> {
@@ -37,6 +43,10 @@ class PreferenciasChamada(ctx: Context) {
     var qualidade: QualidadeTela
         get() = QualidadeTela.entries.firstOrNull { it.name == p.getString("qualidade", null) } ?: QualidadeTela.TEXTO
         set(v) = p.edit { putString("qualidade", v.name) }
+
+    var modoSom: ModoSom
+        get() = ModoSom.entries.firstOrNull { it.name == p.getString("modo_som", null) } ?: ModoSom.VOZ
+        set(v) = p.edit { putString("modo_som", v.name) }
 
     var somDoAparelho: Boolean
         get() = p.getBoolean("som_aparelho", false)
