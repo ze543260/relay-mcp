@@ -83,6 +83,7 @@ A configuração vem do ambiente:
 | `SMTP_HOST`, `SMTP_PORTA`, `SMTP_TLS`, `SMTP_USUARIO`, `SMTP_SENHA`, `EMAIL_DE` | vazio | E-mail dos convites. Sem isso, a tela mostra o link para copiar. |
 | `LIVEKIT_URL`, `LIVEKIT_URL_PUBLICA`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | vazio | Chamadas. Sem as chaves, o botão some. Para desenvolver: [api/dev/livekit.yaml](api/dev/livekit.yaml). |
 | `RELAY_ESCRIBA_URL` | vazio | Serviço de transcrição. |
+| `RELAY_TRANSCRICAO_EXTERNA` | vazio | Para onde o áudio vai quando a transcrição sai do servidor (ex.: `Google Colab`). Aparece na confirmação, na faixa da chamada e no aviso do canal. |
 | `RELAY_JIRA_*` | vazio | [Jira](#jira). |
 
 O esquema do banco sobe sozinho quando o servidor começa, inclusive a partir de um banco da época do servidor em Python.
@@ -154,8 +155,8 @@ Todos leem `RELAY_URL` e `RELAY_TOKEN`, como o MCP. `RELAY_NOME` diz quem assina
 ## Transcrição de chamadas (ata)
 
 - Na chamada, o botão de legenda (**Transcrever**) pede confirmação e liga a transcrição. Todos veem a faixa vermelha "Transcrevendo" e o participante **Transcrição** na chamada; qualquer um pode parar pela faixa. O relay avisa na sala quem ligou e quem parou.
-- Ao parar (ou quando a chamada acaba), o escriba transcreve na VPS com whisper.cpp e publica a **ata** como artefato da sala: quem falou o quê, em ordem, com horário. O áudio é apagado depois da ata.
-- Só roda na VPS, sem GPU: uma hora de chamada leva uns 40 min para virar ata com o modelo `small`. Detalhes, variáveis e como instalar o modelo em [transcricao/README.md](transcricao/README.md).
+- Ao parar (ou quando a chamada acaba), o escriba transcreve e publica a **ata** como artefato da sala: quem falou o quê, em ordem, com horário. O áudio é apagado depois da ata.
+- Sem GPU, roda na VPS com whisper.cpp: uma hora de fala leva uns 40 min para virar ata com o modelo `small`. Com uma fila de GPU configurada, usa um modelo maior e põe no topo da ata um **resumo** com decisões e pendências; nesse caso o áudio sai do servidor, e todos são avisados. Detalhes, variáveis e como instalar o modelo em [transcricao/README.md](transcricao/README.md).
 
 ## Espaços, canais e pilha
 

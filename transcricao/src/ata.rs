@@ -61,13 +61,19 @@ pub struct Fala {
     pub texto: String,
 }
 
+/// O resumo da reunião, em Markdown.
+pub struct Resumo {
+    pub texto: String,
+    pub modelo: String,
+}
+
 /// Horário local no formato do `strftime`.
 pub fn hora(epoca: f64, formato: &str, fuso: &TimeZone) -> String {
     Timestamp::from_second(epoca as i64).unwrap_or_default().to_zoned_datetime(fuso.clone()).strftime(formato).to_string()
 }
 
 /// Markdown da ata; em partes quando passa do tamanho de um artefato (cada parte vira um).
-pub fn montar(reg: &Registro, mut falas: Vec<Fala>, modelo: &str, fuso: &TimeZone) -> Vec<String> {
+pub fn montar(reg: &Registro, mut falas: Vec<Fala>, motor: &str, resumo: Option<&Resumo>, fuso: &TimeZone) -> Vec<String> {
     falas.sort_by(|a, b| a.inicio.total_cmp(&b.inicio));
     let fim = reg.fim.or(falas.last().map(|f| f.fim)).unwrap_or(reg.inicio);
     let mut pessoas: Vec<&str> = Vec::new();
@@ -78,7 +84,7 @@ pub fn montar(reg: &Registro, mut falas: Vec<Fala>, modelo: &str, fuso: &TimeZon
     }
     let cabecalho = format!(
         "# Ata da chamada em #{}\n\n{}–{} · Participantes que falaram: {}\n\n\
-         > Transcrição automática ({modelo}, na VPS), ligada por {}. Pode ter erros; confira o que for importante.\n\n",
+         > Transcrição automática ({motor}), ligada por {}. Pode ter erros; confira o que for importante.\n\n",
         reg.sala,
         hora(reg.inicio, "%d/%m/%Y, %H:%M", fuso),
         hora(fim, "%H:%M", fuso),
@@ -106,6 +112,9 @@ pub fn montar(reg: &Registro, mut falas: Vec<Fala>, modelo: &str, fuso: &TimeZon
     }
     let mut partes = Vec::new();
     let mut atual = cabecalho.clone();
+    if let Some(Resumo { texto, modelo }) = resumo {
+        atual.push_str(&format!("## Resumo\n\n{texto}\n\n_Resumo automático ({modelo}). Confira na transcrição antes de usar._\n\n## Transcrição\n"));
+    }
     for linha in linhas {
         if atual.len() + linha.len() > ARTEFATO_MAX {
             let proxima = cabecalho.replacen("# Ata", &format!("# Ata (parte {})", partes.len() + 2), 1);
@@ -144,7 +153,7 @@ mod testes {
             fala("João", 13.0, 15.0, "Tudo certo?"),
             fala("João", 40.0, 42.0, "Outra coisa."),
         ];
-        let partes = montar(&reg(), falas, "whisper.cpp small-q5_1", &fuso());
+        let partes = montar(&reg(), falas, "whisper.cpp small-q5_1, na VPS", None, &fuso());
         assert_eq!(partes, [concat!(
             "# Ata da chamada em #geral\n\n",
             "19/12/2026, 10:00–10:10 · Participantes que falaram: José, João\n\n",
@@ -159,7 +168,7 @@ mod testes {
     #[test]
     fn sem_falas() {
         let registro = Registro { fim: None, ligada_por: String::new(), ..reg() };
-        let [md] = &montar(&registro, Vec::new(), "m", &fuso())[..] else { panic!("uma parte só") };
+        let [md] = &montar(&registro, Vec::new(), "m", None, &fuso())[..] else { panic!("uma parte só") };
         assert!(md.contains("10:00–10:00 · Participantes que falaram: ninguém falou"), "{md}");
         assert!(md.contains("ligada por alguém"), "{md}");
         assert!(md.ends_with("\n\n_Nenhuma fala reconhecida._\n"), "{md}");
@@ -169,11 +178,15 @@ mod testes {
     fn divide_em_partes_quando_passa_do_limite() {
         let texto = "palavra ".repeat(200);
         let falas = (0..300).map(|i| fala(if i % 2 == 0 { "B" } else { "A" }, f64::from(i * 10), f64::from(i * 10 + 5), &texto));
-        let partes = montar(&reg(), falas.collect(), "m", &fuso());
+        let resumo = Resumo { texto: "Falaram muito.\n\n### Decisões\n- Nenhuma.".into(), modelo: "qwen".into() };
+        let partes = montar(&reg(), falas.collect(), "m", Some(&resumo), &fuso());
         assert!(partes.len() > 1);
         assert!(partes.iter().all(|p| p.len() <= ARTEFATO_MAX));
         assert!(partes[0].starts_with("# Ata da chamada em #geral\n"));
         assert!(partes[1].starts_with("# Ata (parte 2) da chamada em #geral\n"));
+        let comeco = "importante.\n\n## Resumo\n\nFalaram muito.\n\n### Decisões\n- Nenhuma.\n\n_Resumo automático (qwen).";
+        assert!(partes[0].contains(comeco) && partes[0].contains("\n\n## Transcrição\n\n**10:00:00 · B:**"), "{}", &partes[0][..600]);
+        assert!(!partes[1].contains("## Resumo"));
         assert_eq!(partes.iter().map(|p| p.matches("· A:**").count() + p.matches("· B:**").count()).sum::<usize>(), 300);
     }
 

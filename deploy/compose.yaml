@@ -12,6 +12,9 @@ services:
       # SMTP_USUARIO e SMTP_SENHA do OCI Email Delivery (chmod 600, só na VM).
       - path: ./relay/smtp.env
         required: false
+      # RELAY_TRANSCRICAO_EXTERNA: o aviso de que o áudio sai da VM.
+      - path: ./transcricao/gpu.env
+        required: false
     environment:
       # 8791: Caddy do host e webhook do LiveKit. 8790: agentes e app direto pela tailnet, e o resto das rotas do Caddy.
       RELAY_API_ENDERECO: 127.0.0.1:8791,100.112.90.56:8790
@@ -50,10 +53,16 @@ services:
     mem_limit: 1g
 
   # Transcrição das chamadas (transcricao/): entra na chamada só quando alguém liga, grava cada microfone,
-  # roda o whisper.cpp na CPU e publica a ata na sala. Modelos baixados à mão em transcricao/modelos (ver README).
+  # transcreve (na GPU de gpu.env, se houver, ou com o whisper.cpp na CPU) e publica a ata na sala. Modelos baixados à mão
+  # em transcricao/modelos (ver README).
   escriba:
     build: ./transcricao/app
-    env_file: [./relay/servidor.env, ./livekit/livekit.env]
+    env_file:
+      - ./relay/servidor.env
+      - ./livekit/livekit.env
+      # Fila de GPU (ver transcricao/README.md). Sem o arquivo, tudo roda aqui.
+      - path: ./transcricao/gpu.env
+        required: false
     environment:
       LIVEKIT_URL: ws://127.0.0.1:7880
       RELAY_URL: http://127.0.0.1:8791

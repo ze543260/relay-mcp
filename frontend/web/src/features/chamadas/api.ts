@@ -15,6 +15,8 @@ export interface Chamada {
   sala: string;
   ativa: boolean;
   participantes: ParticipanteChamada[];
+  /** Para onde o áudio vai se alguém ligar a transcrição (ex.: "Google Colab"); ausente se não sai do servidor. */
+  transcricao_externa?: string;
 }
 
 export interface Entrada {

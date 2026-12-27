@@ -24,6 +24,8 @@ describe("semServicoDeChamadas", () => {
 describe("lerTranscricao", () => {
   it("lê os metadados da sala e trata o resto como desligada", () => {
     expect(lerTranscricao('{"transcricao":{"por":"José","desde":1766100000}}')).toEqual({ por: "José", desde: 1766100000 });
+    expect(lerTranscricao('{"transcricao":{"por":"José","desde":1,"externa":"Google Colab"}}')?.externa).toBe("Google Colab");
+    expect(lerTranscricao('{"transcricao":{"por":"José","desde":1,"externa":3}}')).toEqual({ por: "José", desde: 1 });
     expect(lerTranscricao("{}")).toBeNull();
     expect(lerTranscricao("")).toBeNull();
     expect(lerTranscricao(undefined)).toBeNull();
