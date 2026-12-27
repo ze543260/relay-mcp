@@ -47,13 +47,16 @@ export interface Transcricao {
   por: string;
   /** Segundos desde a época. */
   desde: number;
+  /** Para onde o áudio vai (ex.: "Google Colab"); ausente se não sai do servidor. */
+  externa?: string;
 }
 
 /** Lê `{"transcricao": {...}}` dos metadados da sala. Qualquer coisa estranha = desligada. */
 export function lerTranscricao(metadados: string | undefined): Transcricao | null {
   try {
-    const t = (JSON.parse(metadados || "{}") as { transcricao?: { por?: unknown; desde?: unknown } }).transcricao;
-    return t && typeof t === "object" ? { por: String(t.por ?? ""), desde: Number(t.desde) || 0 } : null;
+    const t = (JSON.parse(metadados || "{}") as { transcricao?: { por?: unknown; desde?: unknown; externa?: unknown } }).transcricao;
+    if (!t || typeof t !== "object") return null;
+    return { por: String(t.por ?? ""), desde: Number(t.desde) || 0, ...(typeof t.externa === "string" && t.externa ? { externa: t.externa } : {}) };
   } catch {
     return null;
   }

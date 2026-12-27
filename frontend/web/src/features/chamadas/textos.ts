@@ -96,8 +96,12 @@ export const textosChamada = {
     ligarCurto: "Transcrever",
     parar: "Parar transcrição",
     aviso: (por: string, hora: string) => `Transcrição ligada por ${por}${hora ? ` às ${hora}` : ""}.`,
-    detalhe: "A ata, com quem falou o quê, sai no canal quando ela parar. Qualquer um na chamada pode parar.",
-    confirmar: "Todos na chamada verão o aviso, e a fala de cada um vira texto numa ata publicada no canal. Ligar?",
+    detalhe: (externa?: string) =>
+      `A ata, com quem falou o quê, sai no canal quando ela parar. ${externa ? `O áudio é processado no ${externa}. ` : ""}Qualquer um na chamada pode parar.`,
+    confirmar: (externa?: string) =>
+      externa
+        ? `Todos na chamada verão o aviso. A fala de cada um vai para o ${externa}, vira texto e resumo numa ata publicada no canal, e o áudio é apagado depois. Se houver gente de fora, avise antes. Ligar?`
+        : "Todos na chamada verão o aviso, e a fala de cada um vira texto numa ata publicada no canal. Ligar?",
     falhou: "Não deu para mudar a transcrição agora.",
   },
   erros: {

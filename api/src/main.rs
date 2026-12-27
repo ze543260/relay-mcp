@@ -98,6 +98,8 @@ pub struct Estado {
     pub jira: Option<jira::Jira>,
     /// Serviço de transcrição, só em 127.0.0.1. Sem ele, ligar a transcrição dá 503.
     pub escriba: Option<String>,
+    /// Onde o áudio é transcrito quando sai desta máquina (ex.: "Google Colab"). As pessoas são avisadas antes de ligar.
+    pub transcricao_externa: Option<String>,
     http: reqwest::Client,
 }
 
@@ -126,6 +128,7 @@ impl Estado {
             retencao_dias: numero("RELAY_RETENCAO_DIAS", 0.0)?,
             jira: jira::Jira::do_ambiente(),
             escriba: Some(env("RELAY_ESCRIBA_URL", "").trim_end_matches('/').to_owned()).filter(|u| !u.is_empty()),
+            transcricao_externa: Some(env("RELAY_TRANSCRICAO_EXTERNA", "").trim().to_owned()).filter(|onde| !onde.is_empty()),
             http: tls::cliente(Duration::from_secs(5)),
         })
     }

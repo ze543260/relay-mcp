@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { textos } from "@/shared/lib/textos";
-import { alternarTranscricao } from "./api";
+import { alternarTranscricao, useChamada } from "./api";
 import { classeControle, RotuloControle } from "./Controles";
 import { useEstadoChamada } from "./estado";
 import { textosChamada } from "./textos";
@@ -35,6 +35,7 @@ function useAlternar(sala: string | null) {
 export function BotaoTranscricao({ compacto }: { compacto?: boolean }) {
   const ch = useEstadoChamada();
   const { enviando, alternar } = useAlternar(ch.sala);
+  const { data } = useChamada(ch.sala ?? "", ch.sala !== null);
   const [confirmando, setConfirmando] = useState(false);
   const ligada = ch.transcricao !== null;
   const rotulo = ligada ? t.parar : t.ligar;
@@ -50,7 +51,7 @@ export function BotaoTranscricao({ compacto }: { compacto?: boolean }) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t.ligar}</AlertDialogTitle>
-            <AlertDialogDescription>{t.confirmar}</AlertDialogDescription>
+            <AlertDialogDescription>{t.confirmar(data?.transcricao_externa)}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{textos.conversa.cancelar}</AlertDialogCancel>
@@ -72,7 +73,7 @@ export function FaixaTranscricao() {
   return (
     <p role="status" className="flex flex-none items-center gap-3 rounded-xl border border-destructive bg-card px-3.5 py-2 text-[13px] md:text-sm">
       <span aria-hidden className="size-2.5 flex-none rounded-full bg-destructive motion-safe:animate-pulse" />
-      <span className="min-w-0"><b className="font-semibold">{t.aviso(transcricao.por || "alguém", hora)}</b> <span className="text-muted-foreground">{t.detalhe}</span></span>
+      <span className="min-w-0"><b className="font-semibold">{t.aviso(transcricao.por || "alguém", hora)}</b> <span className="text-muted-foreground">{t.detalhe(transcricao.externa)}</span></span>
     </p>
   );
 }

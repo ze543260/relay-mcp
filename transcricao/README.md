@@ -1,7 +1,7 @@
 # Escriba: transcrição das chamadas
 
 Serviço `escriba` do compose. Entra na chamada do LiveKit quando alguém liga a transcrição, grava a fala de cada
-pessoa e, ao fim, publica a ata na sala do relay. Tudo roda na VPS; nada vai para fora.
+pessoa e, ao fim, publica a ata na sala do relay. Tudo roda na VPS, a menos que se configure uma [GPU](#gpu-opcional).
 
 ## Fluxo
 
@@ -15,7 +15,7 @@ pessoa e, ao fim, publica a ata na sala do relay. Tudo roda na VPS; nada vai par
    trecho guarda o horário em que começou, então a ata intercala as pessoas na ordem real.
 4. Sai quando os metadados perdem a transcrição (alguém clicou em **Parar transcrição**), quando só ele sobra ou
    quando a sala acaba.
-5. Na fila (uma chamada por vez), roda um `whisper-cli` com todos os trechos, monta a ata
+5. Na fila (uma chamada por vez), transcreve todos os trechos na GPU, se houver uma, ou com um `whisper-cli`, monta a ata
    (`**HH:MM:SS · Nome:** texto`, falas seguidas da mesma pessoa juntas), publica como artefato markdown da sala
    ("Ata da chamada dd/mm HH:MM", em partes se passar de 180 KB) e **apaga o áudio**. Se falhar, avisa na sala.
 
@@ -32,6 +32,36 @@ sai com o que foi gravado até ali (ele não volta para a chamada). Numa queda, 
 
 O padrão é `small` (erra menos em português). Como só os trechos com fala vão para o Whisper, o tempo real costuma
 ser menor que o da tabela.
+
+## GPU (opcional)
+
+Com `ESCRIBA_GPU_URL`, os trechos de chamadas com um minuto de fala ou mais vão para uma fila de tarefas na mesma máquina, que
+os transcreve numa GPU com um modelo maior e devolve também um resumo (decisões e pendências por pessoa) para o topo da ata. Se
+a fila falhar, não responder ou passar de `ESCRIBA_GPU_ESPERA_MIN`, a ata sai do `whisper-cli`, sem resumo. A ata diz qual
+modelo foi usado e onde.
+
+Na nossa VM, a fila usa uma T4 do Google Colab. As variáveis ficam em `/srv/vm/transcricao/gpu.env`, lido pelo escriba e pelo
+relay-api; sem o arquivo, nada sai da VM:
+
+```bash
+ESCRIBA_GPU_URL=http://127.0.0.1:8795
+ESCRIBA_GPU_TOKEN=...
+ESCRIBA_GLOSSARIO=Relay,LiveKit,pull request
+RELAY_TRANSCRICAO_EXTERNA=Google Colab
+```
+
+`RELAY_TRANSCRICAO_EXTERNA` é o que avisa as pessoas, antes de ligar e durante a chamada, de que o áudio sai do servidor. Com a URL e
+sem ele, o escriba não sobe.
+
+A fila é qualquer serviço que atenda, com `Authorization: Bearer`:
+
+| pedido | |
+|--------|-|
+| `POST /tarefas` | `{"tipo": "chamada", "parametros": {"idioma", "resumir", "glossario": [], "faixas": [{"arquivo", "nome", "inicio"}]}}` → `{"id"}` |
+| `PUT /tarefas/<id>/<arquivo>` | um WAV por faixa |
+| `POST /tarefas/<id>/iniciar` | |
+| `GET /tarefas/<id>` | `{"estado"}`; em `falhou`, com `erro`; em `pronta`, com `resultado`: `{"modelo", "segmentos": [[{"inicio", "fim", "texto"}]], "resumo", "modelo_resumo", "erro_resumo"}` |
+| `DELETE /tarefas/<id>` | sempre no fim, dando certo ou não |
 
 ## Instalar o modelo
 
@@ -62,6 +92,9 @@ O VAD (silero) é opcional; sem ele o Whisper alucina mais em trechos com ruído
 | `ESCRIBA_THREADS`, `ESCRIBA_IDIOMA` | `3`, `pt` | |
 | `ESCRIBA_LIMIAR` | `300` | energia (RMS int16) que conta como voz |
 | `ESCRIBA_WHISPER` | `whisper-cli` | o executável do whisper.cpp |
+| `ESCRIBA_GPU_URL`, `ESCRIBA_GPU_TOKEN` | | a fila de GPU; sem a URL, só o `whisper-cli` |
+| `ESCRIBA_GPU_ESPERA_MIN` | `45` | quanto esperar pela GPU antes de usar o `whisper-cli` |
+| `ESCRIBA_GLOSSARIO` | | nomes e termos do time, separados por vírgula, para a GPU acertar a grafia |
 | `RUST_LOG` | `relay_escriba=info,livekit=warn,livekit_signaling=error` | acrescente `libwebrtc=warn` para ver o log do WebRTC (centenas de linhas por chamada) |
 | `TZ` | | fuso dos horários da ata |
 
@@ -69,8 +102,9 @@ O VAD (silero) é opcional; sem ele o Whisper alucina mais em trechos com ruído
 
 - Ligar exige confirmação; a faixa e o participante "Transcrição" ficam visíveis para todos, e qualquer um para.
 - O relay registra na sala quem ligou e quem parou.
-- Só grava enquanto está ligado. O áudio fica na VPS e é apagado depois da ata; a ata fica na sala como qualquer
-  artefato.
+- Só grava enquanto está ligado. O áudio é apagado depois da ata; a ata fica na sala como qualquer artefato.
+- Sem GPU, o áudio não sai da VPS. Com ela, vai para onde `RELAY_TRANSCRICAO_EXTERNA` diz, e a confirmação, a faixa da chamada e o
+  aviso na sala contam isso a todos.
 - Avise quem é de fora antes de ligar.
 
 ## Compilar e testar

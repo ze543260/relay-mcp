@@ -28,6 +28,9 @@ pub struct Chamada {
     sala: String,
     ativa: bool,
     participantes: Vec<Participante>,
+    /// Para onde o áudio vai se alguém ligar a transcrição; ausente se ele não sai do servidor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transcricao_externa: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -90,7 +93,8 @@ pub async fn ver(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, he
     validar_sala(&sala)?;
     quem_e_apelido(&estado, headers, Method::GET, None, (sala.clone(), false)).await?;
     let participantes = estado.livekit.participantes(&sala).await?;
-    Ok(Json(Chamada { ativa: !participantes.is_empty(), participantes, sala }))
+    let transcricao_externa = estado.transcricao_externa.clone();
+    Ok(Json(Chamada { ativa: !participantes.is_empty(), participantes, transcricao_externa, sala }))
 }
 
 pub async fn entrar(State(estado): State<Arc<Estado>>, Path(sala): Path<String>, headers: HeaderMap,
@@ -118,8 +122,17 @@ fn epoca() -> u64 {
 
 /// Metadados da sala com a transcrição ligada: o web mostra a faixa "transcrevendo" para todos e o escriba
 /// só grava enquanto isto estiver lá.
-fn metadados_transcricao(por: &str) -> String {
-    serde_json::json!({ "transcricao": { "por": por, "desde": epoca() } }).to_string()
+fn metadados_transcricao(por: &str, externa: Option<&str>) -> String {
+    let mut transcricao = serde_json::json!({ "por": por, "desde": epoca() });
+    if let Some(onde) = externa {
+        transcricao["externa"] = onde.into();
+    }
+    serde_json::json!({ "transcricao": transcricao }).to_string()
+}
+
+fn aviso_de_transcricao(por: &str, externa: Option<&str>) -> String {
+    let onde = externa.map(|onde| format!(" O áudio é processado no {onde} e apagado depois.")).unwrap_or_default();
+    format!("🔴 **{por}** ligou a transcrição da chamada. Todos na chamada veem o aviso e qualquer um pode parar; a ata sai aqui no fim.{onde}")
 }
 
 /// Liga ou desliga a transcrição. Só quem está na chamada pode (qualquer um deles pode parar).
@@ -135,7 +148,8 @@ pub async fn transcricao(State(estado): State<Arc<Estado>>, Path(sala): Path<Str
     if !participantes.iter().any(|p| p.nome == nome) {
         return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "fora_da_chamada", "Só quem está na chamada liga ou para a transcrição."));
     }
-    let metadados = if pedido.ligar { metadados_transcricao(&exibicao) } else { "{}".to_owned() };
+    let externa = estado.transcricao_externa.as_deref();
+    let metadados = if pedido.ligar { metadados_transcricao(&exibicao, externa) } else { "{}".to_owned() };
     if !estado.livekit.definir_metadados(&sala, &metadados).await? {
         return Err(ErroHttp::novo(StatusCode::NOT_FOUND, "sem_chamada", "Não há chamada nesta sala."));
     }
@@ -146,7 +160,7 @@ pub async fn transcricao(State(estado): State<Arc<Estado>>, Path(sala): Path<Str
                                   "O serviço de transcrição não respondeu. Nada foi gravado."));
     }
     let texto = if pedido.ligar {
-        format!("🔴 **{exibicao}** ligou a transcrição da chamada. Todos na chamada veem o aviso e qualquer um pode parar; a ata sai aqui no fim.")
+        aviso_de_transcricao(&exibicao, externa)
     } else {
         format!("⏹️ **{exibicao}** parou a transcrição. A ata sai aqui quando terminar de processar.")
     };
@@ -204,4 +218,18 @@ pub async fn webhook(State(estado): State<Arc<Estado>>, headers: HeaderMap, corp
         estado.avisar_sala(&sala, &texto).await;
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn avisa_quando_o_audio_sai_do_servidor() {
+        let transcricao = |externa| serde_json::from_str::<serde_json::Value>(&metadados_transcricao("José", externa)).unwrap()["transcricao"].clone();
+        assert_eq!((&transcricao(None)["por"], transcricao(None).get("externa")), (&"José".into(), None));
+        assert_eq!(transcricao(Some("Google Colab"))["externa"], "Google Colab");
+        assert!(aviso_de_transcricao("José", None).ends_with("a ata sai aqui no fim."));
+        assert!(aviso_de_transcricao("José", Some("Google Colab")).ends_with("O áudio é processado no Google Colab e apagado depois."));
+    }
 }

@@ -10,6 +10,7 @@ use regex::Regex;
 use serde::Deserialize;
 use tokio::process::Command;
 
+use crate::ata::Resumo;
 use crate::{env, Resultado};
 
 /// Arquivos por processo: o modelo carrega uma vez por lote.
@@ -25,8 +26,17 @@ static ALUCINACOES: LazyLock<Regex> = LazyLock::new(|| {
     .expect("regex das alucinações")
 });
 
+/// O que sai de um motor de transcrição.
+pub struct Transcricao {
+    /// Um por arquivo, na ordem do pedido.
+    pub segmentos: Vec<Vec<Segmento>>,
+    /// Modelo e lugar, como a ata cita.
+    pub motor: String,
+    pub resumo: Option<Resumo>,
+}
+
 /// Uma frase reconhecida, com tempos em segundos desde o início do arquivo.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Deserialize)]
 pub struct Segmento {
     pub inicio: f64,
     pub fim: f64,
@@ -40,7 +50,7 @@ pub struct Whisper {
     vad: Option<PathBuf>,
     threads: u16,
     idioma: String,
-    /// Como a ata cita o motor.
+    /// Modelo e lugar, como a ata cita.
     pub descricao: String,
 }
 
@@ -57,17 +67,17 @@ impl Whisper {
             vad: Some(pasta.join(env("ESCRIBA_VAD", "ggml-silero-v5.1.2.bin"))).filter(|v| v.exists()),
             threads: env("ESCRIBA_THREADS", "3").parse().map_err(|e| format!("ESCRIBA_THREADS: {e}"))?,
             idioma: env("ESCRIBA_IDIOMA", "pt"),
-            descricao: format!("whisper.cpp {}", nome.strip_prefix("ggml-").unwrap_or(&nome)),
+            descricao: format!("whisper.cpp {}, na VPS", nome.strip_prefix("ggml-").unwrap_or(&nome)),
             modelo,
         })
     }
 
-    /// Os segmentos de cada arquivo, na mesma ordem.
-    pub async fn transcrever(&self, wavs: &[PathBuf]) -> Resultado<Vec<Vec<Segmento>>> {
+    pub async fn transcrever(&self, wavs: &[PathBuf]) -> Resultado<Transcricao> {
         for lote in wavs.chunks(LOTE) {
             self.rodar(lote).await?;
         }
-        wavs.iter().map(|w| ler(&saida(w))).collect()
+        let segmentos = wavs.iter().map(|w| ler(&saida(w))).collect::<Resultado<_>>()?;
+        Ok(Transcricao { segmentos, motor: self.descricao.clone(), resumo: None })
     }
 
     async fn rodar(&self, lote: &[PathBuf]) -> Resultado<()> {
@@ -91,6 +101,12 @@ impl Whisper {
         }
         Ok(())
     }
+}
+
+/// O texto com espaços simples; `None` se não sobrou fala.
+pub fn limpar(texto: &str) -> Option<String> {
+    let texto = texto.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!texto.is_empty() && !ALUCINACOES.is_match(&texto)).then_some(texto)
 }
 
 /// `-oj` sem `-of` grava o resultado ao lado do áudio.
@@ -131,9 +147,8 @@ fn ler(json: &Path) -> Resultado<Vec<Segmento>> {
     let texto = String::from_utf8_lossy(&fs::read(json)?).replace(char::is_control, " ");
     let saida: Saida = serde_json::from_str(&texto).map_err(|e| format!("{}: {e}", json.display()))?;
     let segmentos = saida.transcription.into_iter().filter_map(|item| {
-        let texto = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let vale = !texto.is_empty() && !ALUCINACOES.is_match(&texto);
-        vale.then(|| Segmento { inicio: item.offsets.from / 1000.0, fim: item.offsets.to / 1000.0, texto })
+        let texto = limpar(&item.text)?;
+        Some(Segmento { inicio: item.offsets.from / 1000.0, fim: item.offsets.to / 1000.0, texto })
     });
     Ok(segmentos.collect())
 }

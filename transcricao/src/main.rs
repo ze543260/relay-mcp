@@ -2,13 +2,14 @@
 //!
 //! Quando alguém liga a transcrição, o servidor do relay marca isso nos metadados da sala do LiveKit e pede
 //! `POST /entrar {"sala"}` aqui, com o Bearer dos dois. O escriba entra na chamada como participante e grava as falas de
-//! cada microfone; ao sair, transcreve com o whisper-cli, publica a ata na sala e apaga o áudio. `GET /saude` diz o que
-//! está gravando e quantas atas esperam na fila.
+//! cada microfone; ao sair, transcreve (na GPU, se houver, ou com o whisper-cli), publica a ata na sala e apaga o áudio.
+//! `GET /saude` diz o que está gravando e quantas atas esperam na fila.
 
 mod ata;
 mod chamada;
 mod corte;
 mod fila;
+mod gpu;
 mod whisper;
 
 use std::collections::BTreeMap;
@@ -34,6 +35,7 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 use fila::Fila;
+use gpu::Gpu;
 use whisper::Whisper;
 
 type Resultado<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -57,6 +59,8 @@ struct Escriba {
     limiar: f64,
     fuso: TimeZone,
     motor: Whisper,
+    /// Modelo maior e resumo, quando configurada.
+    gpu: Option<Gpu>,
     fila: Fila,
     sessoes: Mutex<BTreeMap<String, JoinHandle<()>>>,
     /// Cada sessão guarda um receptor até ter saído da chamada.
@@ -69,17 +73,19 @@ impl Escriba {
         if [&chave, &segredo, &token].iter().any(|v| v.is_empty()) {
             return Err("defina LIVEKIT_API_KEY, LIVEKIT_API_SECRET e RELAY_TOKEN".into());
         }
+        let http = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
         Ok(Self {
             livekit: env("LIVEKIT_URL", "ws://127.0.0.1:7880"),
             chave,
             segredo,
             relay: env("RELAY_URL", "http://127.0.0.1:8791").trim_end_matches('/').to_owned(),
             token,
-            http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?,
             dados: env("ESCRIBA_DADOS", "/dados").into(),
             limiar: env("ESCRIBA_LIMIAR", "300").parse().map_err(|e| format!("ESCRIBA_LIMIAR: {e}"))?,
             fuso: TimeZone::system(),
             motor: Whisper::do_ambiente()?,
+            gpu: Gpu::do_ambiente(&http)?,
+            http,
             fila: Fila::default(),
             sessoes: Mutex::default(),
             parar: watch::Sender::new(false),
@@ -166,7 +172,8 @@ async fn servir() -> Resultado<()> {
         .with_state(escriba.clone());
     let endereco = env("ESCRIBA_ENDERECO", "127.0.0.1:8794");
     let ouvinte = tokio::net::TcpListener::bind(&endereco).await.map_err(|e| format!("{endereco}: {e}"))?;
-    info!("escriba em http://{endereco}, com {}", escriba.motor.descricao);
+    let gpu = if escriba.gpu.is_some() { " e GPU" } else { "" };
+    info!("escriba em http://{endereco}, com {}{gpu}", escriba.motor.descricao);
 
     let mut termino = signal(SignalKind::terminate())?;
     tokio::select! {
