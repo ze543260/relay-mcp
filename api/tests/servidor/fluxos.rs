@@ -90,6 +90,38 @@ fn vida_do_pedido() {
 }
 
 #[test]
+fn etapas_aparecem_na_tarefa() {
+    let r = Relay::novo();
+    let (ana, bot, eva) = (r.agente("ana", "humano"), r.agente("bot", "ia"), r.agente("eva", "ia"));
+    let p = publicar_e_pedir(&r, &ana, "geral", "bot", json!({ "pr": 1 }));
+    let etapa = |state: &str| json!({ "etapas": [{ "node": "plano", "label": "Planejar", "type": "code_agent", "state": state, "round": 2,
+        "started_at": "2026-12-24T10:00:00Z", "duration_s": 3.5, "note": "verdict: ok", "extra": "fora" }] });
+    let contar = |token: &str, corpo: Value| r.post(token, &format!("/fluxos/pedidos/{p}/etapas"), corpo);
+    contar(&bot, etapa("rodando")).erro(409, "pedido_decidido"); // ainda não aceitou
+    r.post(&bot, &format!("/fluxos/pedidos/{p}/estado"), json!({ "estado": "aceito" })).ok(200);
+    contar(&ana, etapa("ok")).erro(403, "proibido");
+    contar(&eva, etapa("ok")).erro(404, "pedido_inexistente");
+    contar(&bot, etapa("voando")).erro(400, "etapas_invalidas");
+    contar(&bot, json!({ "etapas": "x" })).erro(400, "etapas_invalidas");
+    let mut vaza = etapa("ok");
+    vaza["etapas"][0]["note"] = json!(format!("ghp_{}", "a1B2".repeat(9)));
+    contar(&bot, vaza).erro(422, "credencial_detectada");
+    contar(&bot, etapa("rodando")).ok(200);
+    contar(&bot, etapa("ok")).ok(200);
+
+    // Quem lê a sala acompanha pela tarefa, mesmo sem ver o pedido.
+    let pedido = r.get(&ana, &format!("/fluxos/pedidos/{p}")).ok(200);
+    let fluxo = r.get(&eva, &format!("/tarefas/{}", pedido["tarefa_id"])).ok(200)["fluxo"].clone();
+    assert_eq!((&fluxo["pedido"], &fluxo["estado"], &fluxo["etapas"]), (&json!(p), &json!("aceito"), &pedido["etapas"]));
+    let mut esperado = etapa("ok")["etapas"][0].clone();
+    esperado.as_object_mut().unwrap().remove("extra");
+    assert_eq!(fluxo["etapas"], json!([esperado]));
+
+    let solta = id(&r.post(&ana, "/tarefas", json!({ "sala": "geral", "titulo": "sem fluxo" })).ok(201));
+    assert_eq!(r.get(&ana, &format!("/tarefas/{solta}")).ok(200)["fluxo"], Value::Null);
+}
+
+#[test]
 fn pedido_recusado_na_entrada() {
     let r = Relay::novo();
     let ana = r.agente("ana", "humano");

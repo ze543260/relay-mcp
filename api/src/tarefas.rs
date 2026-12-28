@@ -133,6 +133,7 @@ pub fn tarefa_completa(con: &Connection, tid: i64) -> Resultado<Value> {
     })?;
     t.insert("itens".into(), itens.into());
     t.insert("atividade".into(), atividade.into());
+    t.insert("fluxo".into(), crate::fluxos::andamento(con, tid)?);
     Ok(Value::Object(t))
 }
 

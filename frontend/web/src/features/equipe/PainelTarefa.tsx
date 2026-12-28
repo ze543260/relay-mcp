@@ -8,6 +8,8 @@ import { Progress } from "@/components/ui/progress";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Etapas } from "@/features/fluxos/Etapas";
 import { cn } from "@/lib/utils";
 import { textos } from "@/shared/lib/textos";
 import Markdown from "@/shared/markdown/Markdown";
@@ -194,6 +196,20 @@ function Historico({ tarefa }: { tarefa: TarefaCompleta }) {
   );
 }
 
+function Andamento({ fluxo }: { fluxo: NonNullable<TarefaCompleta["fluxo"]> }) {
+  return (
+    <section className="grid gap-2">
+      <div className="flex items-center gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">{p.andamento}</h3>
+        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{fluxo.nome}@{fluxo.versao} · {fluxo.agente}</span>
+        <Badge variant="outline" className="ml-auto">{textos.fluxos.estados[fluxo.estado]}</Badge>
+      </div>
+      {fluxo.etapas?.length ? <Etapas etapas={fluxo.etapas} estado={fluxo.estado} />
+        : <p className="text-sm text-muted-foreground">{textos.fluxos.semEtapas}</p>}
+    </section>
+  );
+}
+
 /** Painel lateral da tarefa (tela cheia no celular): campos, etiquetas, descrição em Markdown, checklist e histórico. */
 export default function PainelTarefa({ id, sala, membros, fechar }: {
   id: number | null; sala: string; membros: string[]; fechar: () => void;
@@ -232,6 +248,7 @@ export default function PainelTarefa({ id, sala, membros, fechar }: {
             </SheetHeader>
             <div className="grid gap-6 p-4">
               <Detalhes tarefa={tarefa} alterar={alterar} membros={membros} />
+              {tarefa.fluxo && <Andamento fluxo={tarefa.fluxo} />}
               <Etiquetas tarefa={tarefa} alterar={alterar} />
               <Descricao key={tarefa.id} tarefa={tarefa} alterar={alterar} />
               <Checklist tarefa={tarefa} />

@@ -67,6 +67,7 @@ const MIGRACOES: &[Migracao] = &[
                  WHERE a.revogado IS NULL AND EXISTS (SELECT 1 FROM espaco WHERE id='equipe')
                    AND NOT EXISTS (SELECT 1 FROM espaco_membro m WHERE m.nome = a.nome);",
     },
+    Migracao { id: 5, nome: "etapas do pedido de fluxo", sql: "ALTER TABLE fluxo_pedido ADD COLUMN etapas TEXT;" },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.
