@@ -260,7 +260,7 @@ async fn cliente_ver(State(e): State<Arc<Estado>>, h: HeaderMap, Query(p): Query
         };
         let destino = p.redirect_uri.split('/').nth(2).unwrap_or_default().to_owned();
         Ok(Json(json!({
-            "nome": c.nome, "destino": destino, "agente": nome_do_agente(&c.nome, &eu),
+            "nome": c.nome, "destino": destino, "agente": escolher_agente(con, &c.nome, &eu)?.0,
             "escopos": todos_escopos(), "padrao": ESCOPOS_PADRAO, "nivel_max": NIVEL_MAX,
         })))
     })
@@ -282,6 +282,24 @@ fn nome_do_agente(app: &str, pessoa: &str) -> String {
     let max = 32usize.saturating_sub(pessoa.chars().count() + 1).max(3);
     let slug: String = slug.chars().take(max).collect::<String>().trim_end_matches('-').to_owned();
     format!("{slug}-{pessoa}").chars().take(32).collect()
+}
+
+/// O agente que assina o que o app fizer: `<app>-<pessoa>`, reaproveitado só se foi o OAuth que o criou para esta
+/// pessoa. Nome ocupado por outro participante (o agente que a pessoa já usa com token, outra pessoa, um humano): tenta
+/// `<app>-app-<pessoa>` e depois `<app>-2-<pessoa>`… `true` quando o agente já existe.
+fn escolher_agente(con: &Connection, app: &str, pessoa: &str) -> Resultado<(String, bool)> {
+    let candidatos = std::iter::once(app.to_owned()).chain(std::iter::once(format!("{app} app"))).chain((2..=9).map(|n| format!("{app} {n}")));
+    for candidato in candidatos {
+        let nome = nome_do_agente(&candidato, pessoa);
+        let existente: Option<(String, Option<String>, Option<i64>)> =
+            uma(con, "SELECT tipo, dono, via_oauth FROM agente WHERE nome=?", [&nome], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        match existente {
+            None => return Ok((nome, false)),
+            Some((tipo, dono, Some(1))) if tipo == "ia" && dono.as_deref() == Some(pessoa) => return Ok((nome, true)),
+            Some(_) => {}
+        }
+    }
+    Err(ErroHttp::novo(StatusCode::CONFLICT, "nome_ocupado", "Não achei um nome livre para o agente deste app."))
 }
 
 #[derive(Deserialize)]
@@ -327,23 +345,19 @@ async fn autorizar(State(e): State<Arc<Estado>>, h: HeaderMap, Json(x): Json<Esc
         if !(0..=NIVEL_MAX).contains(&x.nivel_max) {
             return Err(ErroHttp::novo(StatusCode::BAD_REQUEST, "nivel_invalido", "Nível máximo de 0 a 3."));
         }
-        let agente = nome_do_agente(&c.nome, &eu);
         let tx = con.transaction().map_err(|e| ErroHttp::interno("sqlite", e))?;
-        let existente: Option<(String, Option<String>)> =
-            uma(&tx, "SELECT tipo, dono FROM agente WHERE nome=?", [&agente], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let (agente, existe) = escolher_agente(&tx, &c.nome, &eu)?;
         let t = agora();
-        match existente {
-            None => {
-                // Sem token próprio: só entra pelo OAuth.
-                executar(&tx, "INSERT INTO agente (nome, tipo, token_hash, criado, dono) VALUES (?, 'ia', NULL, ?, ?)", params![agente, t, eu])?;
-                tracing::info!("agente {agente} criado pelo OAuth de {eu} ({})", c.nome);
-            }
-            Some((tipo, dono)) if tipo == "ia" && dono.as_deref() == Some(eu.as_str()) => {
-                executar(&tx, "UPDATE agente SET revogado=NULL WHERE nome=?", [&agente])?;
-            }
-            Some(_) => {
-                return Err(ErroHttp::novo(StatusCode::CONFLICT, "nome_ocupado", format!("Já existe um participante chamado {agente}.")));
-            }
+        if existe {
+            executar(&tx, "UPDATE agente SET revogado=NULL WHERE nome=?", [&agente])?;
+        } else {
+            // Sem token próprio: só entra pelo OAuth.
+            executar(
+                &tx,
+                "INSERT INTO agente (nome, tipo, token_hash, criado, dono, via_oauth) VALUES (?, 'ia', NULL, ?, ?, 1)",
+                params![agente, t, eu],
+            )?;
+            tracing::info!("agente {agente} criado pelo OAuth de {eu} ({})", c.nome);
         }
         for espaco in &espacos {
             crate::esquema::entrar_no_espaco(&tx, espaco, &agente, "membro", t).map_err(|e| ErroHttp::interno("sqlite", e))?;
