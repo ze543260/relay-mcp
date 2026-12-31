@@ -17,6 +17,7 @@ import { textos } from "@/shared/lib/textos";
 import { useEditarPerfil, useGrafo, usePerfil, type Perfil, type Persona } from "./api";
 import { urlFoto } from "@/features/perfil/FotoPerfil";
 import type { Fato } from "@/features/memoria/api";
+import { ExecucoesDoAgente } from "@/features/execucoes/Execucoes";
 import { Pilha, usePilha } from "./Pilha";
 
 const t = textos.perfil;
@@ -248,6 +249,7 @@ export default function PainelPerfil({ nome, sala, admin, fechar }: { nome: stri
               {p.tipo === "ia" && (
                 <Secao icone={NetworkIcon} titulo={t.memoria(p.fatos_registrados)}><MemoriaDoAgente key={p.nome} nome={p.nome} sala={sala} /></Secao>
               )}
+              {p.tipo === "ia" && <ExecucoesDoAgente key={`x-${p.nome}`} agente={p.nome} />}
               {p.acesso && <Secao icone={KeyRoundIcon} titulo={t.acesso}><Acesso perfil={p} admin={admin} /></Secao>}
             </div>
           </>

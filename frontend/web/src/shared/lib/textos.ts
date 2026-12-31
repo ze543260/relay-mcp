@@ -885,4 +885,33 @@ export const textos = {
     baixarDescricao: "Mais gente e mais agentes vão passar a ler tudo o que já foi escrito aqui.",
     baixar: "Baixar o nível",
   },
+  execucoes: {
+    titulo: (n: number) => (n ? `Execuções (${n})` : "Execuções"),
+    vazio: "Nada feito por este agente nos últimos 90 dias.",
+    origem: (o: string) => (o.startsWith("oauth:") ? `pelo app ${o.slice(6)}` : ({ mcp: "pelo MCP", fluxo: "num fluxo", vigia: "pelo vigia", api: "pela API" } as Record<string, string>)[o] ?? o),
+    passos: (n: number) => (n === 1 ? "1 ação" : `${n} ações`),
+    externos: (n: number) => (n === 1 ? "1 fora do relay" : `${n} fora do relay`),
+    desfeita: (quem: string | null) => (quem ? `Desfeita por ${quem}` : "Desfeita"),
+    detalhe: (agente: string) => `O que ${agente} fez`,
+    detalheAjuda: "Cada ação, da mais antiga à mais nova. Desfazer volta o que o agente mudou, se ninguém mexeu depois.",
+    operacoes: { criar: "criou", editar: "editou", apagar: "apagou", externo: "fora do relay" },
+    areas: {
+      msg: "mensagem", tarefa: "tarefa", checklist: "item do checklist", tarefa_etiqueta: "etiqueta da tarefa", sprint: "sprint",
+      etiqueta: "etiqueta", fato: "fato", alias: "nome", artefato: "artefato", artefato_versao: "versão de artefato",
+      canal: "canal", canal_membro: "membro do canal", jira: "Jira", fluxo: "fluxo",
+    } as Record<string, string>,
+    campos: (c: string[]) => `mudou ${c.join(", ")}`,
+    restritos: (n: number) => (n === 1 ? "Mais 1 ação num lugar que você não lê." : `Mais ${n} ações em lugares que você não lê.`),
+    desfazerTudo: "Desfazer tudo",
+    desfazer: "Desfazer",
+    desfeito: "Desfeito",
+    confirmarTitulo: "Desfazer o que o agente fez?",
+    confirmarDescricao: (n: number, externos: number) =>
+      `${n === 1 ? "1 ação volta" : `${n} ações voltam`} ao estado de antes.${externos ? ` ${externos === 1 ? "1 ação aconteceu" : `${externos} ações aconteceram`} fora do relay e fica${externos === 1 ? "" : "m"} para fazer à mão.` : ""} O que alguém mudou depois do agente fica como está.`,
+    resultado: (desfeitos: number, conflitos: number) =>
+      `${desfeitos === 1 ? "1 ação desfeita" : `${desfeitos} ações desfeitas`}${conflitos ? `; ${conflitos === 1 ? "1 ficou" : `${conflitos} ficaram`} porque alguém mexeu depois` : ""}.`,
+    aMao: "Fazer à mão",
+    verExecucao: "Ver execução",
+    semExecucao: "Não há execução registrada para isto.",
+  },
 } as const;

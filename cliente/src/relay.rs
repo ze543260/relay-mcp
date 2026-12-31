@@ -108,6 +108,8 @@ impl Relay {
             (AUTHORIZATION, format!("Bearer {token}")),
             (USER_AGENT, agente),
             (HeaderName::from_static("x-relay-nome"), nome.to_owned()),
+            // O relay agrupa o que o agente escreve em execuções por origem (docs/PLANO-SIGILO.md, seção 5).
+            (HeaderName::from_static("x-relay-origem"), programa.to_owned()),
         ] {
             // Token ou nome com quebra de linha não vira header: o relay responde 401 e o motivo aparece.
             if let Ok(v) = HeaderValue::from_bytes(valor.as_bytes()) {

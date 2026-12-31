@@ -79,6 +79,21 @@ const MIGRACOES: &[Migracao] = &[
               ALTER TABLE fato ADD COLUMN nivel INTEGER;
               ALTER TABLE artefato ADD COLUMN nivel INTEGER;",
     },
+    Migracao {
+        id: 6,
+        nome: "execucoes de agente",
+        // docs/PLANO-SIGILO.md, seção 5. Os passos vêm de gatilhos temporários (execucoes.rs), criados só na conexão de
+        // um pedido de agente: nenhuma outra conexão (nem o sqlite3 na mão) depende deles.
+        sql: "CREATE TABLE IF NOT EXISTS execucao (
+                id TEXT PRIMARY KEY, agente TEXT NOT NULL, dono TEXT, origem TEXT NOT NULL,
+                inicio REAL NOT NULL, fim REAL NOT NULL, desfeita REAL, desfeita_por TEXT);
+              CREATE INDEX IF NOT EXISTS execucao_agente ON execucao(agente, fim);
+              CREATE TABLE IF NOT EXISTS execucao_passo (
+                id INTEGER PRIMARY KEY, execucao_id TEXT NOT NULL REFERENCES execucao(id),
+                area TEXT NOT NULL, alvo INTEGER, sala TEXT, operacao TEXT NOT NULL,
+                antes TEXT, depois TEXT, quando REAL NOT NULL, desfeito REAL);
+              CREATE INDEX IF NOT EXISTS execucao_passo_exec ON execucao_passo(execucao_id, id);",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.

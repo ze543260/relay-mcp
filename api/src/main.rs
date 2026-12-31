@@ -20,6 +20,7 @@ mod erro;
 mod esquema;
 mod esquema_base;
 mod estatico;
+mod execucoes;
 mod faxina;
 mod fluxos;
 mod jira;
@@ -230,6 +231,7 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .merge(status::rotas())
         .merge(tarefas::rotas())
         .merge(sigilo::rotas())
+        .merge(execucoes::rotas())
         .layer(prazo(15));
     // Long-poll (até 300 s), SSE (até 30 min) e anexos (o tempo depende da rede de quem pede) não têm teto.
     let demoradas = mensagens::rotas().merge(reunioes::rota_de_espera()).merge(arquivos::rotas_de_conteudo());

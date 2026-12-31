@@ -841,9 +841,14 @@ where
     T: Send + 'static,
     F: FnOnce(&Connection, &Perfil, &Quem) -> Resultado<T> + Send + 'static,
 {
+    let cabecalhos = headers.clone();
+    let escreve = metodo != Method::GET;
     comum::com_banco(estado, headers, metodo, move |con, quem| {
         let p = Perfil::carregar(con, &quem)?;
-        f(con, &p, &quem)
+        let execucao = if escreve { crate::execucoes::ligar(con, &quem, &cabecalhos)? } else { None };
+        let saida = f(con, &p, &quem);
+        crate::execucoes::fechar(con, execucao)?;
+        saida
     })
     .await
 }
