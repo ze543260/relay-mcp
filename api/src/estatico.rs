@@ -14,7 +14,7 @@ use crate::comum::rota_inexistente;
 use crate::Estado;
 
 /// Rotas do app (TanStack Router), que recebem o index.html; `/s/...` também.
-const ROTAS_DO_APP: [&str; 10] = ["/", "/entrar", "/convite", "/redefinir", "/config", "/gerir", "/ds", "/atividade", "/paginas", "/procurar"];
+const ROTAS_DO_APP: [&str; 11] = ["/", "/entrar", "/convite", "/redefinir", "/config", "/gerir", "/ds", "/atividade", "/paginas", "/procurar", "/conectar"];
 const PAINEL_SIMPLES: &str = include_str!("../../frontend/dashboard.html");
 /// `wasm-unsafe-eval` só libera compilar WebAssembly (o tratamento da voz nas chamadas), não o `eval` de JavaScript.
 /// `ipc:` é por onde o web fala com o app de computador (`frontend/desktop`); num navegador não leva a lugar nenhum.

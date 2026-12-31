@@ -391,11 +391,16 @@ where
     F: FnOnce(&mut Connection, Quem, Perfil) -> Resultado<T> + Send + 'static,
 {
     let cabecalhos = headers.clone();
+    let escreve = metodo != Method::GET;
     com_banco(estado, headers, metodo, move |con, quem| {
         presenca::marcar_visto(con, quem.nome.as_deref())?;
         presenca::registrar_dispositivo(con, &quem, &cabecalhos)?;
         let p = Perfil::carregar(con, &quem)?;
-        f(con, quem, p)
+        let execucao = if escreve { crate::execucoes::ligar(con, &quem, &cabecalhos)? } else { None };
+        let saida = f(con, quem, p);
+        // Erro também fecha: a gravação não pode ficar ligada nesta conexão.
+        crate::execucoes::fechar(con, execucao)?;
+        saida
     })
     .await
 }
@@ -485,6 +490,8 @@ impl Area {
             }
             let trava = if grava { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
             let tx = con.transaction_with_behavior(trava).map_err(erro_db)?;
+            // Escrita de agente: os passos vão para a execução dele (docs/PLANO-SIGILO.md, seção 5).
+            let execucao = if escreve { crate::execucoes::ligar(&tx, &quem, &headers)? } else { None };
             for onde in salas {
                 // `De` pode trazer o nível próprio do objeto na segunda coluna (`SELECT sala, nivel ...`).
                 let (sala, nivel) = match onde {
@@ -505,6 +512,7 @@ impl Area {
             }
             let antes = tx.total_changes();
             let saida = f(&tx, &quem, &p)?;
+            crate::execucoes::fechar(&tx, execucao)?;
             let mudou = tx.total_changes() != antes;
             tx.commit().map_err(erro_db)?;
             Ok((saida, mudou))

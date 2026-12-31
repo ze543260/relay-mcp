@@ -1,4 +1,4 @@
-import { CopyIcon, CornerUpLeftIcon, EllipsisIcon, InfoIcon, MessagesSquareIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { CopyIcon, CornerUpLeftIcon, EllipsisIcon, HistoryIcon, InfoIcon, MessagesSquareIcon, PencilIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -6,6 +6,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { VerExecucaoDoItem } from "@/features/execucoes/Execucoes";
+import { useIdentidades } from "@/features/identidade/identidade";
 import type { Mensagem } from "@/shared/api/tipos";
 import { avisar } from "@/shared/lib/avisar";
 import { textos } from "@/shared/lib/textos";
@@ -26,6 +28,9 @@ interface Props {
 /** Carregado sob demanda no 1º clique em "⋯" (Menu + AlertDialog fora do bundle inicial). Já abre aberto. */
 export default function AcoesMensagem({ m, podeApagar, classeGatilho, aoResponder, aoApagar, aoEditar, aoInfo, aoAbrirFio }: Props) {
   const [confirmando, setConfirmando] = useState(false);
+  const [execucao, setExecucao] = useState(false);
+  const identidade = useIdentidades();
+  const deAgente = identidade(m.de).ia;
 
   async function copiar() {
     try {
@@ -48,6 +53,7 @@ export default function AcoesMensagem({ m, podeApagar, classeGatilho, aoResponde
           <DropdownMenuItem onClick={() => void copiar()}><CopyIcon /> {t.copiar}</DropdownMenuItem>
           {aoEditar && <DropdownMenuItem onClick={aoEditar}><PencilIcon /> {t.editar}</DropdownMenuItem>}
           {aoInfo && <DropdownMenuItem onClick={aoInfo}><InfoIcon /> {t.infoTitulo}</DropdownMenuItem>}
+          {deAgente && <DropdownMenuItem onClick={() => setExecucao(true)}><HistoryIcon /> {textos.execucoes.verExecucao}</DropdownMenuItem>}
           {podeApagar && (
             <>
               <DropdownMenuSeparator />
@@ -68,6 +74,7 @@ export default function AcoesMensagem({ m, podeApagar, classeGatilho, aoResponde
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {execucao && <VerExecucaoDoItem area="msg" alvo={m.id} fechar={() => setExecucao(false)} />}
     </>
   );
 }
