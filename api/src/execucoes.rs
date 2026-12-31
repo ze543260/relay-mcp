@@ -76,7 +76,10 @@ fn agente_do_pedido(con: &Connection, quem: &Quem) -> Resultado<Option<(String, 
     uma(con, "SELECT nome, dono FROM agente WHERE nome=? AND tipo='ia'", [nome], |r| Ok((r.get(0)?, r.get(1)?)))
 }
 
-fn origem(headers: &HeaderMap, _quem: &Quem) -> String {
+fn origem(headers: &HeaderMap, quem: &Quem) -> String {
+    if let Some(t) = &quem.oauth {
+        return format!("oauth:{}", t.cliente_nome.chars().take(40).collect::<String>());
+    }
     headers
         .get("x-relay-origem")
         .and_then(|v| v.to_str().ok())
