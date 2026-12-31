@@ -1795,17 +1795,12 @@ name = "relay"
 version = "1.0.0"
 dependencies = [
  "clap",
- "gethostname",
  "hex",
  "jiff",
- "mime_guess",
- "percent-encoding",
  "regex",
+ "relay-ferramentas",
  "relay-fluxos",
  "reqwest",
- "rmcp",
- "rustls",
- "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -1862,6 +1857,24 @@ version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "relay-ferramentas"
+version = "1.0.0"
+dependencies = [
+ "gethostname",
+ "http",
+ "mime_guess",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "rmcp",
+ "rustls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

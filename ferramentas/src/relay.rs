@@ -70,8 +70,34 @@ impl Mensagem {
 pub struct Relay {
     base: String,
     pub nome: String,
+    token: String,
     mencao: Regex,
     http: reqwest::Client,
+}
+
+impl Relay {
+    /// O token com que este cliente fala (o `/mcp` do servidor troca o cliente quando o token do pedido muda).
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+/// O cliente de agora, trocável: no `/mcp` do servidor, cada pedido HTTP traz o token de quem fala.
+#[derive(Clone)]
+pub struct Conexao(std::sync::Arc<std::sync::RwLock<Relay>>);
+
+impl Conexao {
+    pub fn nova(relay: Relay) -> Self {
+        Self(std::sync::Arc::new(std::sync::RwLock::new(relay)))
+    }
+
+    pub fn atual(&self) -> Relay {
+        self.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn trocar(&self, relay: Relay) {
+        *self.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = relay;
+    }
 }
 
 pub fn env(nome: &str, padrao: &str) -> String {
@@ -118,7 +144,7 @@ impl Relay {
         }
         let http = reqwest::Client::builder().default_headers(fixos).build().expect("cliente HTTP");
         let mencao = Regex::new(&format!(r"(?i)@{}\b", regex::escape(nome))).expect("nome escapado");
-        Self { base: base.trim_end_matches('/').to_owned(), nome: nome.to_owned(), mencao, http }
+        Self { base: base.trim_end_matches('/').to_owned(), nome: nome.to_owned(), token: token.to_owned(), mencao, http }
     }
 
     /// Mensagem de outra pessoa que é comigo: privada para mim ou com `@nome` no texto.
@@ -183,9 +209,10 @@ pub fn motivo(e: &reqwest::Error) -> String {
     causas.last().map_or_else(|| e.to_string(), ToString::to_string)
 }
 
-#[cfg(test)]
 impl Relay {
-    /// Para testar o que não fala com a rede. Quem instala o provedor de criptografia é o `main`, que nos testes não roda.
+    /// Para testar o que não fala com a rede (também os testes do `relay`, por isso fora de `cfg(test)`). Quem instala
+    /// o provedor de criptografia é o `main`, que nos testes não roda.
+    #[doc(hidden)]
     pub fn de_teste(nome: &str) -> Self {
         preparar_tls();
         Self::novo("teste", "http://127.0.0.1:1", "", nome)

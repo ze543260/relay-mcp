@@ -1,0 +1,20 @@
+[package]
+name = "relay-ferramentas"
+description = "Ferramentas MCP do relay e o cliente HTTP delas: o mesmo código no `relay mcp` (stdio) e no /mcp do servidor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gethostname = "1"
+http = "1"
+mime_guess = "2.0.5"
+percent-encoding = "2"
+regex.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.54.2", features = ["fs", "io-std", "io-util", "macros", "rt-multi-thread", "sync", "time"] }

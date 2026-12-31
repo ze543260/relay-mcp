@@ -1,6 +1,10 @@
-//! Servidor MCP (stdio): as ferramentas com que um agente conversa, lembra, planeja e se reúne no relay.
+//! Servidor MCP: as ferramentas com que um agente conversa, lembra, planeja e se reúne no relay.
 //!
-//! Ambiente: o comum (`relay.rs`) e `RELAY_SALA`, a sala padrão das ferramentas (`geral`). O stdout é só do protocolo.
+//! Dois jeitos de rodar, o mesmo código:
+//! - `servir` (stdio, o `relay mcp`): ambiente comum (`relay.rs`) e `RELAY_SALA`, a sala padrão (`geral`). O stdout é só
+//!   do protocolo.
+//! - `Servidor::remoto` (o `/mcp` do servidor, por HTTP): cada pedido traz o token (`Authorization`) e, na URL, a sala
+//!   padrão (`?sala=`). O cliente HTTP é trocado quando o token muda (OAuth renova o token a cada hora).
 //!
 //! O texto em `///` de cada ferramenta é a descrição que o modelo lê, e o nome dela está nas permissões de quem já usa:
 //! mudar um deles muda o comportamento dos agentes.
@@ -33,7 +37,7 @@ use rmcp::{tool_handler, ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::relay::{env, tipar, ErroRelay, Par, Relay, TEMPO};
+use crate::relay::{env, tipar, Conexao, ErroRelay, Par, Relay, TEMPO};
 use presenca::Presenca;
 
 /// O que uma ferramenta devolve: texto para o modelo ler.
@@ -42,8 +46,15 @@ type Texto = Result<String, ErroRelay>;
 /// Teto das esperas longas; o relay também não segura um pedido por mais do que isso.
 const ESPERA_MAX_S: i64 = 300;
 
-struct Servidor {
-    relay: Relay,
+tokio::task_local! {
+    /// Sala padrão do pedido em curso (no `/mcp`, vem da URL de cada pedido).
+    static SALA: String;
+}
+
+pub struct Servidor {
+    conexao: Conexao,
+    /// `Some(endereço da API)`: modo `/mcp`, o token vem de cada pedido HTTP.
+    remoto: Option<String>,
     presenca: Presenca,
     /// Quem este agente é na equipe: o modelo já conecta sabendo.
     instrucoes: Option<String>,
@@ -73,7 +84,45 @@ impl Servidor {
         for rota in ferramentas.map.values_mut() {
             argumentos::enxugar(Arc::make_mut(&mut rota.attr.input_schema));
         }
-        Self { presenca: Presenca::nova(relay.clone()), relay, instrucoes: None, ferramentas }
+        let conexao = Conexao::nova(relay);
+        Self { presenca: Presenca::nova(conexao.clone()), conexao, remoto: None, instrucoes: None, ferramentas }
+    }
+
+    /// Para o `/mcp` do servidor: `api` é onde a API escuta (o loopback). Sem token até o primeiro pedido.
+    pub fn remoto(api: &str) -> Self {
+        crate::relay::preparar_tls();
+        let mut s = Self::novo(Relay::novo("remoto", api, "", "?"));
+        s.remoto = Some(api.to_owned());
+        s
+    }
+
+    fn relay(&self) -> Relay {
+        self.conexao.atual()
+    }
+
+    /// Modo `/mcp`: o token deste pedido HTTP. Mudou (outra pessoa, ou o OAuth renovou)? Novo cliente, com o nome que a
+    /// API diz que o token tem.
+    async fn usar_token_do_pedido(&self, api: &str, partes: Option<&http::request::Parts>) -> Result<(), ErrorData> {
+        let token = partes
+            .and_then(|p| p.headers.get(http::header::AUTHORIZATION))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .unwrap_or_default();
+        if token.is_empty() {
+            return Err(ErrorData::invalid_request("sem token", None));
+        }
+        if self.relay().token() == token {
+            return Ok(());
+        }
+        let provisorio = Relay::novo("remoto", api, token, "?");
+        let eu: Value = tipar(provisorio.pedir(Method::GET, "/eu", &[], None, TEMPO).await.map_err(|e| {
+            ErrorData::invalid_request(e.to_string(), None)
+        })?)
+        .map_err(|e| ErrorData::invalid_request(e.to_string(), None))?;
+        let nome = eu.get("nome").and_then(Value::as_str).unwrap_or("?");
+        self.conexao.trocar(Relay::novo("remoto", api, token, nome));
+        Ok(())
     }
 
     /// Pedido de uma ferramenta: é o uso do relay que deixa o agente como "trabalhando…".
@@ -83,7 +132,7 @@ impl Servidor {
         T: DeserializeOwned,
     {
         self.presenca.trabalhando();
-        tipar(self.relay.pedir(metodo, caminho, query, corpo, tempo).await?)
+        tipar(self.relay().pedir(metodo, caminho, query, corpo, tempo).await?)
     }
 
     /// Leitura. Filtro vazio não vai: `status=` acharia só o que tem status vazio.
@@ -110,7 +159,7 @@ impl Servidor {
     }
 
     fn eu(&self) -> String {
-        self.relay.nome.clone()
+        self.relay().nome.clone()
     }
 }
 
@@ -132,8 +181,17 @@ impl ServerHandler for Servidor {
             argumentos::ler_textos(args, &ferramenta.input_schema);
         }
         let desistiu = contexto.ct.clone();
+        let partes = contexto.extensions.get::<http::request::Parts>().cloned();
+        let sala = match &self.remoto {
+            Some(api) => {
+                self.usar_token_do_pedido(api, partes.as_ref()).await?;
+                sala_da_url(partes.as_ref()).unwrap_or_else(|| "geral".to_owned())
+            }
+            None => env("RELAY_SALA", "geral"),
+        };
+        let chamada = SALA.scope(sala, self.ferramentas.call(ToolCallContext::new(self, pedido, contexto)));
         let mut resposta = tokio::select! {
-            r = self.ferramentas.call(ToolCallContext::new(self, pedido, contexto)) => r?,
+            r = chamada => r?,
             // Largar o pedido solta a espera no relay: sem isso, a próxima mensagem seria entregue a quem já desistiu.
             () = desistiu.cancelled() => return Err(ErrorData::internal_error("cancelado", None)),
         };
@@ -155,7 +213,16 @@ impl IntoContents for ErroRelay {
 }
 
 fn sala_padrao() -> String {
-    env("RELAY_SALA", "geral")
+    SALA.try_with(Clone::clone).unwrap_or_else(|_| env("RELAY_SALA", "geral"))
+}
+
+/// `?sala=` da URL do conector (`https://relay/mcp?sala=acme.geral`), validada como a API valida sala.
+fn sala_da_url(partes: Option<&http::request::Parts>) -> Option<String> {
+    let query = partes?.uri.query()?;
+    query.split('&').filter_map(|par| par.split_once('=')).find(|(k, _)| *k == "sala").map(|(_, v)| v.to_owned()).filter(|v| {
+        let n = v.chars().count();
+        (1..=64).contains(&n) && v.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    })
 }
 
 /// Texto opcional que veio de verdade: para o relay, vazio e ausente dizem o mesmo.

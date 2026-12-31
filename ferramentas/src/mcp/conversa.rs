@@ -84,7 +84,7 @@ impl Servidor {
         self.presenca.respondeu(&p.sala);
         let corpo = json!({ "sala": p.sala, "texto": p.texto, "para": p.para, "reply_to": p.responde_a });
         let criada: Criada = self.escrever(Method::POST, "/mensagens", corpo).await?;
-        Ok(format!("enviada (id {}) como {} em #{}", criada.id, self.relay.nome, p.sala))
+        Ok(format!("enviada (id {}) como {} em #{}", criada.id, self.relay().nome, p.sala))
     }
 
     /// Lê as mensagens novas desde a última leitura (o servidor guarda o cursor deste agente).
@@ -132,7 +132,7 @@ impl Servidor {
         let nome = caminho.file_name().unwrap_or_default().to_string_lossy();
         let tipo = mime_guess::from_path(&caminho).first_or_octet_stream();
         let query = [("de", self.eu()), ("nome", nome.to_string())];
-        let anexo: Subido = tipar(self.relay.subir(&query, tipo.essence_str(), bytes, TEMPO_ARQUIVO).await?)?;
+        let anexo: Subido = tipar(self.relay().subir(&query, tipo.essence_str(), bytes, TEMPO_ARQUIVO).await?)?;
         self.presenca.respondeu(&p.sala);
         let corpo = json!({ "sala": p.sala, "texto": p.texto, "anexos": [anexo.id] });
         let criada: Criada = self.escrever(Method::POST, "/mensagens", corpo).await?;
