@@ -69,7 +69,7 @@ rsync -rlt "$SRC/deploy/compose.yaml" "$D/"
 rsync -rlt "$SRC/deploy/livekit/livekit.yaml" "$D/livekit/"
 rsync -rlt "$SRC"/{Cargo.toml,Cargo.lock} "$D/relay/app/"
 rsync -rlt "$SRC"/deploy/Dockerfile{,.dockerignore} "$D/relay/app/deploy/"
-rsync -rlt --delete "$SRC"/{api,fluxos,cliente} "$D/relay/app/"
+rsync -rlt --delete "$SRC"/{api,fluxos,ferramentas,cliente} "$D/relay/app/"
 rsync -rlt --delete "$SRC"/frontend/{design,dashboard.html} "$D/relay/app/frontend/"
 # avatares/ pode ter arquivos postos à mão na VM (fora do repo): o --delete não os apaga (P = protect), mas o build ainda os atualiza.
 rsync -rlt --delete --filter "P avatares/***" "$SRC/frontend/web/dist" "$D/relay/app/frontend/web/"
