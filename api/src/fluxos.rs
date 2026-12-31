@@ -324,6 +324,8 @@ impl Novo {
         let mid = mensagem_sistema(con, sala, &format!("🔁 **{de}** pediu o fluxo `{nome}@{versao}` a @{agente} [[pedido:{pid}]]"))?;
         executar(con, "UPDATE fluxo_pedido SET msg_id=? WHERE id=?", [mid, pid])?;
         registrar_evento(con, "pedido", sala, pid)?;
+        // O fluxo roda fora do relay (outro agente, código, push): desfazer a execução não o cancela.
+        crate::execucoes::externo(con, "fluxo", Some(sala), &format!("pediu o fluxo {nome}@{versao} a {agente} (pedido {pid}); cancele à mão se preciso"), None)?;
         self.ligar_tarefa(con, pid, tarefa, de, mid)?;
         Ok(pedido(con, pid)?.json)
     }

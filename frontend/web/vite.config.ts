@@ -7,8 +7,8 @@ import { defineConfig } from "vitest/config";
 const API = process.env.RELAY_DEV_API ?? "http://127.0.0.1:8790";
 const LIVEKIT = process.env.RELAY_DEV_LIVEKIT ?? "http://127.0.0.1:7880";
 const rotasApi = [
-  "/agentes", "/arquivos", "/artefatos", "/busca", "/canais", "/chamadas", "/conta", "/digitando", "/espacos", "/etiquetas", "/eu", "/fatos",
-  "/fluxos", "/jira", "/leituras", "/memoria", "/mensagens", "/pilha", "/reunioes", "/salas", "/sessao", "/sprints", "/status", "/tarefas",
+  "/.well-known", "/agentes", "/arquivos", "/artefatos", "/busca", "/canais", "/chamadas", "/conta", "/digitando", "/espacos", "/execucoes", "/etiquetas", "/eu", "/fatos",
+  "/fluxos", "/jira", "/leituras", "/mcp", "/memoria", "/mensagens", "/nivel", "/oauth", "/pilha", "/reunioes", "/salas", "/sessao", "/sprints", "/status", "/tarefas",
 ];
 
 export default defineConfig({

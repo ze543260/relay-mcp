@@ -15,6 +15,7 @@ const RotaEntrar = preguicoso(() => import("./rotas/RotaEntrar").then((m) => ({ 
 const RotaConvite = preguicoso(() => import("./rotas/RotaConta").then((m) => ({ default: m.RotaConvite })));
 const RotaRedefinir = preguicoso(() => import("./rotas/RotaConta").then((m) => ({ default: m.RotaRedefinir })));
 const RotaDs = preguicoso(() => import("./rotas/RotaDs").then((m) => ({ default: m.RotaDs })));
+const RotaConectar = preguicoso(() => import("@/features/oauth/Conectar").then((m) => ({ default: m.RotaConectar })));
 const RotaConfig = preguicoso(() => import("./rotas/RotaConfig").then((m) => ({ default: m.RotaConfig })));
 
 const RotaPessoas = preguicoso(() => import("./rotas/RotaPessoas").then((m) => ({ default: m.RotaPessoas })));
@@ -132,9 +133,11 @@ export const rotaBusca = createRoute({
 });
 
 const rotaDs = createRoute({ getParentRoute: () => raiz, path: "/ds", component: RotaDs });
+// Consentimento do OAuth (clientes MCP): GET /oauth/autorizar manda para cá com a query do app.
+const rotaConectar = createRoute({ getParentRoute: () => raiz, path: "/conectar", component: RotaConectar });
 
 export const router = createRouter({
-  routeTree: raiz.addChildren([casca.addChildren([rotaInicio, rotaSala, rotaPessoas, rotaAtividade, rotaPaginas, rotaBusca]), rotaEntrar, rotaConvite, rotaRedefinir, rotaConfig, rotaDs]),
+  routeTree: raiz.addChildren([casca.addChildren([rotaInicio, rotaSala, rotaPessoas, rotaAtividade, rotaPaginas, rotaBusca]), rotaEntrar, rotaConvite, rotaRedefinir, rotaConfig, rotaDs, rotaConectar]),
   defaultPreload: "intent",
 });
 

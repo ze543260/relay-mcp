@@ -145,7 +145,7 @@ impl Servidor {
     #[tool]
     async fn vizinhanca(&self, Parameters(p): Parameters<Vizinhanca>) -> Texto {
         let centro = match p.sujeito.trim().to_lowercase().as_str() {
-            "eu" => ("centro", format!("agente:{}", self.relay.nome)),
+            "eu" => ("centro", format!("agente:{}", self.relay().nome)),
             _ => ("sujeito", p.sujeito.clone()),
         };
         let query = [("sala", p.sala), ("profundidade", p.profundidade.clamp(1, 2).to_string()), ("eu", self.eu()), centro];

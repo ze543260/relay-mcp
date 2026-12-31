@@ -401,7 +401,7 @@ fn sala_existe(con: &Connection, sala: &str) -> Resultado<bool> {
 /// Muda o status no Jira com o token do relay, então lá aparece como a conta dele. Quem moveu fica registrado na sala
 /// do ticket, se ela existir.
 async fn mover(State(e): State<Arc<Estado>>, Rota(chave): Rota<String>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Ticket>> {
-    let (jira, por) = jira_de(&e, Area::escrever(Method::POST, h).escopo(Escopo::Jira)).await?;
+    let (jira, por) = jira_de(&e, Area::escrever(Method::POST, h.clone()).escopo(Escopo::Jira)).await?;
     let chave = jira.chave(&chave)?;
     let coluna = texto(c.get("coluna")).trim().to_owned();
     if coluna.is_empty() {
@@ -409,6 +409,15 @@ async fn mover(State(e): State<Arc<Estado>>, Rota(chave): Rota<String>, h: Heade
     }
     let antes = jira.ticket(&chave).await?;
     let ticket = jira.mover(&chave, &coluna).await?;
+    if let Some(antes) = antes.as_ref().filter(|a| a.status != ticket.status) {
+        // Mexeu no Jira: fica na execução do agente para quem desfizer saber que isso volta à mão.
+        let descricao = format!("moveu {chave} no Jira de {} para {}", antes.status, ticket.status);
+        let sala = chave.to_lowercase();
+        Area::escrever(Method::POST, h)
+            .escopo(Escopo::Jira)
+            .rodar(&e, move |con, _, _| crate::execucoes::externo(con, "jira", Some(&sala), &descricao, None))
+            .await?;
+    }
     if let Some(antes) = antes.filter(|a| a.status != ticket.status) {
         let aviso = format!("🎫 **{por}** moveu {chave}: {} → **{}**", antes.status, ticket.status);
         let sala = chave.to_lowercase();

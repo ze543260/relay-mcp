@@ -15,6 +15,7 @@ import { traduzirErro } from "@/shared/api/erros";
 import { ler } from "@/shared/lib/armazenamento";
 import { textos } from "@/shared/lib/textos";
 import { rotaEntrar } from "../router";
+import { VOLTA_CONECTAR } from "@/features/oauth/api";
 
 const t = textos.entrar;
 const tc = textos.conta;
@@ -28,6 +29,13 @@ export function RotaEntrar() {
   const [modo, setModo] = useState<Modo>("senha");
   const [ocupado, setOcupado] = useState(false);
 
+  // OAuth que chegou sem sessão: volta para a tela de consentimento, com a query do app.
+  const conectar = sessionStorage.getItem(VOLTA_CONECTAR);
+  if (logado && !ocupado && conectar?.startsWith("/conectar?")) {
+    sessionStorage.removeItem(VOLTA_CONECTAR);
+    window.location.replace(conectar);
+    return <div className="h-dvh bg-background" />;
+  }
   if (logado && !ocupado) return volta ? <Navigate to="/s/$sala" params={{ sala: volta }} replace /> : <Navigate to="/" replace />;
   const entrou = () => void (volta ? navegar({ to: "/s/$sala", params: { sala: volta }, replace: true }) : navegar({ to: "/", replace: true }));
 

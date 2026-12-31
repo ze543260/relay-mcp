@@ -20,6 +20,9 @@ mod erro;
 mod esquema;
 mod esquema_base;
 mod estatico;
+mod execucoes;
+mod mcp;
+mod oauth;
 mod faxina;
 mod fluxos;
 mod jira;
@@ -80,6 +83,10 @@ pub struct Estado {
     pub limitador: sessao::Limitador,
     /// Pedidos que mandam e-mail (senha esquecida) por IP.
     pub envios: sessao::Limitador,
+    /// Registro dinâmico de apps OAuth: no máximo 20 por IP por hora.
+    pub registros_oauth: sessao::Limitador,
+    /// Onde esta API se ouve por dentro: o `/mcp` chama as rotas por aqui, com o token de quem pediu.
+    pub api_interna: String,
     pub correio: correio::Correio,
     /// Endereço do web nos links dos e-mails (nunca o `Host` do pedido, que o cliente escolhe).
     pub url_publica: String,
@@ -104,6 +111,22 @@ pub struct Estado {
     http: reqwest::Client,
 }
 
+/// `RELAY_API_INTERNA`, ou o primeiro endereço em que a API escuta (0.0.0.0 vira 127.0.0.1). Com só HTTPS, defina
+/// `RELAY_API_INTERNA` (o `/mcp` fala HTTP simples consigo mesmo).
+fn api_interna(enderecos: &[SocketAddr]) -> String {
+    let definido = env("RELAY_API_INTERNA", "");
+    if !definido.is_empty() {
+        return definido.trim_end_matches('/').to_owned();
+    }
+    let e = enderecos.first().copied().unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8790));
+    let ip = match e.ip() {
+        IpAddr::V4(v) if v.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(v) if v.is_unspecified() => IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("http://{}", SocketAddr::new(ip, e.port()))
+}
+
 impl Estado {
     fn do_ambiente(enderecos: &[SocketAddr]) -> Result<Self, String> {
         Ok(Self {
@@ -119,6 +142,8 @@ impl Estado {
             chamadas: Mutex::default(),
             limitador: sessao::Limitador::padrao(),
             envios: sessao::Limitador::novo(5, Duration::from_secs(3600), Duration::from_secs(3600)),
+            registros_oauth: sessao::Limitador::novo(20, Duration::from_secs(3600), Duration::from_secs(3600)),
+            api_interna: api_interna(enderecos),
             correio: correio::Correio::do_ambiente().map_err(|e| format!("e-mail: {e}"))?,
             url_publica: env("RELAY_URL_PUBLICA", "http://127.0.0.1:5173").trim_end_matches('/').to_owned(),
             canal_privado: env("RELAY_CANAL_PRIVADO", "0") == "1",
@@ -230,11 +255,14 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .merge(status::rotas())
         .merge(tarefas::rotas())
         .merge(sigilo::rotas())
+        .merge(execucoes::rotas())
+        .merge(oauth::rotas())
         .layer(prazo(15));
     // Long-poll (até 300 s), SSE (até 30 min) e anexos (o tempo depende da rede de quem pede) não têm teto.
     let demoradas = mensagens::rotas().merge(reunioes::rota_de_espera()).merge(arquivos::rotas_de_conteudo());
     rapidas
         .merge(jira::rotas().layer(prazo(60)))
+        .merge(mcp::rota(estado.clone()))
         .merge(demoradas)
         .fallback(estatico::servir)
         .method_not_allowed_fallback(|m: Method, u: Uri| async move { comum::rota_inexistente(&m, u.path()) })

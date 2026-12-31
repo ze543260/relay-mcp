@@ -13,7 +13,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 use tokio::time::MissedTickBehavior;
 
-use crate::relay::{Mensagem, Relay};
+use crate::relay::{Conexao, Mensagem};
 
 /// O relay apaga o "digitando" em 6 s sem renovação.
 const PULSO: Duration = Duration::from_secs(4);
@@ -24,20 +24,20 @@ const TEMPO_AVISO: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Presenca {
-    relay: Relay,
+    conexao: Conexao,
     /// Sala → até quando mostrar.
     digitando: Arc<Mutex<HashMap<String, Instant>>>,
     trabalhando_em: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Presenca {
-    pub fn nova(relay: Relay) -> Self {
-        Self { relay, digitando: Arc::default(), trabalhando_em: Arc::default() }
+    pub fn nova(conexao: Conexao) -> Self {
+        Self { conexao, digitando: Arc::default(), trabalhando_em: Arc::default() }
     }
 
     /// Chegaram mensagens nesta sala: se alguma é comigo, começa a digitar.
     pub fn leu(&self, sala: &str, mensagens: &[Mensagem]) {
-        if mensagens.iter().any(|m| self.relay.me_chama(m)) {
+        if mensagens.iter().any(|m| self.conexao.atual().me_chama(m)) {
             abrir(&self.digitando).insert(sala.to_owned(), Instant::now() + DIGITANDO_MAX);
         }
     }
@@ -53,7 +53,7 @@ impl Presenca {
         loop {
             relogio.tick().await;
             for sala in self.digitando_agora(Instant::now()) {
-                self.avisar(Method::POST, "/digitando", &json!({ "sala": sala, "de": self.relay.nome })).await;
+                self.avisar(Method::POST, "/digitando", &json!({ "sala": sala, "de": self.conexao.atual().nome })).await;
             }
         }
     }
@@ -86,7 +86,7 @@ impl Presenca {
     }
 
     async fn avisar(&self, metodo: Method, caminho: &str, corpo: &Value) {
-        let _ = self.relay.pedir(metodo, caminho, &[], Some(corpo), TEMPO_AVISO).await;
+        let _ = self.conexao.atual().pedir(metodo, caminho, &[], Some(corpo), TEMPO_AVISO).await;
     }
 }
 
@@ -99,7 +99,7 @@ mod testes {
     use super::*;
 
     fn presenca() -> Presenca {
-        Presenca::nova(Relay::de_teste("lume"))
+        Presenca::nova(Conexao::nova(crate::relay::Relay::de_teste("lume")))
     }
 
     fn mensagem(de: &str, para: Option<&str>, texto: &str) -> Mensagem {

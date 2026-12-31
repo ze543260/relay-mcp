@@ -1,9 +1,10 @@
-# Relay: servidor (api), cliente dos agentes (cliente), o formato dos fluxos, que os dois usam (fluxos), e o gerador dos
+# Relay: servidor (api), cliente dos agentes (cliente), as ferramentas MCP dos dois (ferramentas), o formato dos fluxos,
+# que os dois usam (fluxos), e o gerador dos
 # tokens do design system (frontend/design).
 # O escriba (transcricao/) e o app de computador (frontend/desktop) ficam fora: os dois puxam o WebRTC inteiro. A voz das
 # chamadas (frontend/voz) também: vira WebAssembly, já pronto no web, e o app a usa como biblioteca.
 [workspace]
-members = ["api", "cliente", "fluxos", "frontend/design"]
+members = ["api", "cliente", "ferramentas", "fluxos", "frontend/design"]
 exclude = ["transcricao", "frontend/voz", "frontend/desktop"]
 resolver = "3"
 
