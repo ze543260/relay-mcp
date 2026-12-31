@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { MenuNivel } from "@/features/sigilo/Nivel";
 import { cn } from "@/lib/utils";
 import { textos } from "@/shared/lib/textos";
 import { gravar, ler } from "@/shared/lib/armazenamento";
@@ -66,6 +67,7 @@ function LinhaFato({ fato, abrir, abrirArquivo, comSujeito = false }: { fato: Fa
         {fato.supera && <span>· {t.supera(fato.supera)}</span>}
         {fato.superado_por && <Badge variant="outline" className="h-4 px-1 text-[10px]">{t.superadoPor(fato.superado_por)}</Badge>}
         {fato.estado === "rejeitado" && <Badge variant="outline" className="h-4 px-1 text-[10px]">{t.estados.rejeitado}</Badge>}
+        {!antigo && <MenuNivel area="fato" id={fato.id} nivel={fato.nivel} />}
       </div>
     </li>
   );

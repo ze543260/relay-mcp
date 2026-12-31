@@ -3,6 +3,7 @@ import { createContext } from "react";
 import { api } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
+import type { Nivel } from "@/features/sigilo/api";
 
 export type TipoArtefato = "markdown" | "mermaid" | "html" | "svg";
 export type EstadoArtefato = "rascunho" | "aprovado" | "arquivado";
@@ -20,6 +21,7 @@ export interface Artefato {
   msg_id: number | null;
   autor_versao?: string | null;
   resumo?: string | null;
+  nivel?: Nivel | null;
 }
 
 export interface ArtefatoComConteudo extends Artefato {

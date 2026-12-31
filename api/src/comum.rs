@@ -486,12 +486,17 @@ impl Area {
             let trava = if grava { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
             let tx = con.transaction_with_behavior(trava).map_err(erro_db)?;
             for onde in salas {
-                let sala = match onde {
-                    Onde::Sala(s) => Some(s),
-                    Onde::De(sql, id) => uma(&tx, sql, [id], |r| r.get::<_, Option<String>>(0))?.flatten(),
+                // `De` pode trazer o nível próprio do objeto na segunda coluna (`SELECT sala, nivel ...`).
+                let (sala, nivel) = match onde {
+                    Onde::Sala(s) => (Some(s), None),
+                    Onde::De(sql, id) => uma(&tx, sql, [id], |r| {
+                        Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1).ok().flatten()))
+                    })?
+                    .unwrap_or((None, None)),
                 };
                 if let Some(s) = sala.filter(|s| !s.is_empty()) {
                     acesso::conferir_sala(&tx, &p, &s, escreve_na_sala)?;
+                    acesso::exigir_nivel(&tx, &p, &s, nivel)?;
                 }
             }
             if grava {

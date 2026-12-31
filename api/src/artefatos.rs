@@ -15,7 +15,7 @@ use axum::{Json, Router};
 use rusqlite::{params, Connection, Row};
 use serde_json::{json, Map, Value};
 
-use crate::acesso::Escopo;
+use crate::acesso::{self, Escopo};
 use crate::comum::{
     self, agora, coluna, conflito, erro, erro_db, executar, humano_confirmado, invalido, iso, linhas, mensagem_sistema, nao_encontrado, nome_de,
     registrar_evento, uma, Area, Consulta, Corpo, Rota, LIMITE_PAGINA,
@@ -34,8 +34,8 @@ const VERSOES_MAX: i64 = 200;
 /// Soma de todas as versões de um artefato.
 const TOTAL_MAX: usize = 20 * 1024 * 1024;
 const TIPOS: [(&str, &str); 4] = [("markdown", "📄"), ("mermaid", "🔀"), ("html", "🖼️"), ("svg", "✏️")];
-const COLUNAS: &str = "a.id, a.sala, a.titulo, a.tipo, a.versao_atual, a.estado, a.criado_por, a.criado, a.atualizado, a.msg_id";
-const SALA_DO_ARTEFATO: &str = "SELECT sala FROM artefato WHERE id=?";
+const COLUNAS: &str = "a.id, a.sala, a.titulo, a.tipo, a.versao_atual, a.estado, a.criado_por, a.criado, a.atualizado, a.msg_id, a.nivel";
+const SALA_DO_ARTEFATO: &str = "SELECT sala, nivel FROM artefato WHERE id=?";
 
 pub fn rotas() -> Router<Arc<Estado>> {
     Router::new()
@@ -59,7 +59,7 @@ struct Artefato {
 fn artefato_da_linha(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({ "id": coluna(r, 0)?, "sala": coluna(r, 1)?, "titulo": coluna(r, 2)?, "tipo": coluna(r, 3)?, "versao": coluna(r, 4)?,
                "estado": coluna(r, 5)?, "criado_por": coluna(r, 6)?, "criado_em": iso(r.get(7)?), "atualizado_em": iso(r.get(8)?),
-               "msg_id": coluna(r, 9)? }))
+               "msg_id": coluna(r, 9)?, "nivel": coluna(r, 10)? }))
 }
 
 fn artefato(con: &Connection, aid: i64) -> Resultado<Artefato> {
@@ -104,15 +104,16 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     let sala = q.sala()?;
     Area::ler(h).escopo(Escopo::ArtefatoLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
+        .rodar(&e, move |con, _, p| {
+            let hab = acesso::habilitacao_na_sala(con, p, &sala)?;
             let sql = format!(
                 "SELECT {COLUNAS}, v.autor, v.resumo FROM artefato a LEFT JOIN artefato_versao v ON v.artefato_id=a.id AND v.versao=a.versao_atual \
-                 WHERE a.sala=? ORDER BY a.atualizado DESC LIMIT {LIMITE_PAGINA}"
+                 WHERE a.sala=? AND COALESCE(a.nivel,0) <= {hab} ORDER BY a.atualizado DESC LIMIT {LIMITE_PAGINA}"
             );
             let itens = linhas(con, &sql, [sala], |r| {
                 let mut a = artefato_da_linha(r)?;
-                a["autor_versao"] = coluna(r, 10)?;
-                a["resumo"] = coluna(r, 11)?;
+                a["autor_versao"] = coluna(r, 11)?;
+                a["resumo"] = coluna(r, 12)?;
                 Ok(a)
             })?;
             Ok(Json(itens.into()))

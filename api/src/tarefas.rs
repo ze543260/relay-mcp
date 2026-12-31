@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::auth;
-use crate::acesso::Escopo;
+use crate::acesso::{self, Escopo};
 use crate::comum::{
     self, agora, coluna, conflito, erro_db, executar, invalido, iso, iso_ou_nulo, linhas, marcas, nao_encontrado, nome_de, ou_nada,
     proibido, registrar_atividade, registrar_evento, sql_para_json, texto_limpo, uma, Area, Consulta, Corpo, Rota,
@@ -32,7 +32,7 @@ use crate::Estado;
 
 /// Colunas lidas por `tarefa_da_linha`, com o prefixo `t.`.
 pub const COLUNAS: &str = "t.id, t.sala, t.titulo, t.descricao, t.status, t.responsavel, t.sprint_id, t.msg_id, t.criada_por, \
-                           t.criado, t.atualizado, t.prazo, t.prioridade, t.estimativa, t.ordem";
+                           t.criado, t.atualizado, t.prazo, t.prioridade, t.estimativa, t.ordem, t.nivel";
 const STATUS: [&str; 4] = ["a_fazer", "fazendo", "revisao", "feito"];
 /// Na ordem da fila.
 pub const PRIORIDADES: [&str; 5] = ["urgente", "alta", "media", "baixa", "nenhuma"];
@@ -44,7 +44,7 @@ const DESCRICAO_MAX: usize = 20_000;
 const MAX_ETIQUETAS: usize = 10;
 const MAX_CHECKLIST: i64 = 50;
 
-pub const SALA_DA_TAREFA: &str = "SELECT sala FROM tarefa WHERE id=?";
+pub const SALA_DA_TAREFA: &str = "SELECT sala, nivel FROM tarefa WHERE id=?";
 const SALA_DA_ETIQUETA: &str = "SELECT sala FROM etiqueta WHERE id=?";
 const SALA_DA_SPRINT: &str = "SELECT sala FROM sprint WHERE id=?";
 
@@ -77,7 +77,7 @@ pub fn tarefa_da_linha(r: &Row) -> rusqlite::Result<Map<String, Value>> {
     t.insert("criado_em".into(), iso(r.get(9)?).into());
     t.insert("atualizado_em".into(), iso(r.get(10)?).into());
     t.insert("prazo".into(), iso_ou_nulo(r.get(11)?));
-    for (i, nome) in [(12, "prioridade"), (13, "estimativa"), (14, "ordem")] {
+    for (i, nome) in [(12, "prioridade"), (13, "estimativa"), (14, "ordem"), (15, "nivel")] {
         t.insert(nome.into(), coluna(r, i)?);
     }
     Ok(t)
@@ -317,7 +317,8 @@ fn definir_etiquetas(con: &Connection, sala: &str, tid: i64, nomes: &Value) -> R
 /// Quadro da sala. Ordem da fila: a `ordem` manual primeiro, depois a prioridade, depois a mais recente.
 async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    let mut filtro = vec!["t.sala=?"];
+    // O segundo `?` é a habilitação de quem pede na sala, posta dentro da transação.
+    let mut filtro = vec!["t.sala=?", "COALESCE(t.nivel,0) <= ?"];
     let mut args: Vec<Sql> = vec![sala.clone().into()];
     if let Some(s) = q.inteiro("sprint")? {
         filtro.push("t.sprint_id=?");
@@ -357,7 +358,9 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     );
     Area::ler(h).escopo(Escopo::TarefaLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
+        .rodar(&e, move |con, _, p| {
+            let mut args = args;
+            args.insert(1, acesso::habilitacao_na_sala(con, p, &sala)?.into());
             let mut tarefas = linhas(con, &sql, params_from_iter(args), tarefa_da_linha)?;
             com_extras(con, &mut tarefas)?;
             Ok(Json(tarefas.into()))

@@ -99,11 +99,12 @@ async fn ver(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMa
             // Tarefas e salas de canal que quem pede não lê ficam de fora.
             let (legiveis, args) = acesso::filtro_legiveis(p, "sala");
             let com_nome = || params_from_iter(std::iter::once(&nome).chain(&args));
+            let (nivel, args_nivel) = acesso::filtro_nivel_item(p, "sala", "nivel");
             let sql = format!(
                 "SELECT id, sala, titulo, status, prioridade FROM tarefa WHERE responsavel=? AND status!='feito' AND {legiveis} \
-                 ORDER BY atualizado DESC LIMIT 20"
+                 AND {nivel} ORDER BY atualizado DESC LIMIT 20"
             );
-            let tarefas = linhas(con, &sql, com_nome(), |r| {
+            let tarefas = linhas(con, &sql, params_from_iter(std::iter::once(&nome).chain(&args).chain(&args_nivel)), |r| {
                 Ok(json!({ "id": coluna(r, 0)?, "sala": coluna(r, 1)?, "titulo": coluna(r, 2)?, "status": coluna(r, 3)?, "prioridade": coluna(r, 4)? }))
             })?;
             let sql = format!("SELECT sala FROM msg WHERE de=? AND {legiveis} GROUP BY sala ORDER BY MAX(id) DESC LIMIT 10");

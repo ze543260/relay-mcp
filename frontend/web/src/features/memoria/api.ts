@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api/cliente";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
+import type { Nivel } from "@/features/sigilo/api";
 
 export type EstadoFato = "candidato" | "vigente" | "superado" | "rejeitado";
 
@@ -18,6 +19,7 @@ export interface Fato {
   autor: string;
   confirmado_por: string | null;
   criado_em: string;
+  nivel?: Nivel | null;
 }
 
 /**

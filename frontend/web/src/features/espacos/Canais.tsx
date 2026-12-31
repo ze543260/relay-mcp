@@ -1,6 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { ArchiveIcon, ArchiveRestoreIcon, HashIcon, LockIcon, SettingsIcon, XIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -8,6 +12,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
+import type { Nivel } from "@/features/sigilo/api";
+import { SeletorNivel, SeloNivel } from "@/features/sigilo/Nivel";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { normalizarNome } from "@/shared/lib/formato";
@@ -27,6 +33,7 @@ export function Canais({ espaco }: { espaco: Espaco }) {
   const [nome, setNome] = useState("");
   const [topico, setTopico] = useState("");
   const [privado, setPrivado] = useState(false);
+  const [nivel, setNivel] = useState<Nivel>(1);
   const [erro, setErro] = useState<string | null>(null);
   const [aberto, setAberto] = useState<string | null>(null);
   const [verArquivados, setVerArquivados] = useState(false);
@@ -42,8 +49,8 @@ export function Canais({ espaco }: { espaco: Espaco }) {
     const limpo = normalizarNome(nome);
     if (!limpo) return setErro(textos.validacao.nomeObrigatorio);
     setErro(null);
-    criar.mutate({ nome: limpo, espaco: espaco.id, tipo: privado ? "privado" : "publico", topico: topico.trim() }, {
-      onSuccess: () => { setNome(""); setTopico(""); setPrivado(false); },
+    criar.mutate({ nome: limpo, espaco: espaco.id, tipo: privado ? "privado" : "publico", topico: topico.trim(), nivel }, {
+      onSuccess: () => { setNome(""); setTopico(""); setPrivado(false); setNivel(1); },
       onError: (x) => setErro(traduzirErro(x).mensagem),
     });
   };
@@ -59,9 +66,13 @@ export function Canais({ espaco }: { espaco: Espaco }) {
               <Input aria-label={t.topico} placeholder={t.topico} value={topico} maxLength={300} onChange={(e) => setTopico(e.target.value)} className="h-10" />
               <Button type="submit" disabled={criar.isPending} className="h-10">{t.criarCanal}</Button>
             </div>
-            <label className="flex min-h-8 items-center gap-2 text-sm">
-              <Checkbox checked={privado} onCheckedChange={(v) => setPrivado(v)} /> {t.privadoAjuda}
-            </label>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <label className="flex min-h-8 items-center gap-2 text-sm">
+                <Checkbox checked={privado} onCheckedChange={(v) => setPrivado(v)} /> {t.privadoAjuda}
+              </label>
+              <div className="w-44"><SeletorNivel valor={nivel} mudar={(n) => setNivel(n ?? 1)} /></div>
+              <p className="min-w-0 flex-[1_1_220px] text-xs text-muted-foreground">{textos.sigilo.ajuda[nivel]}</p>
+            </div>
             {erro && <p id="erro-canal" role="alert" className="text-sm text-destructive">{erro}</p>}
           </form>
         )}
@@ -81,6 +92,7 @@ export function Canais({ espaco }: { espaco: Espaco }) {
                     {c.legivel ? c.topico : t.semAcesso(c.dono)}
                   </span>
                 </span>
+                <SeloNivel nivel={c.nivel} />
                 {c.arquivado_em && <Badge variant="outline">{t.arquivado}</Badge>}
                 {c.legivel && podeGerir(c) && (
                   <Button variant="ghost" size="icon-sm" className="size-10 md:size-8" aria-label={t.configurar(c.titulo)} onClick={() => setAberto(c.nome)}>
@@ -124,6 +136,10 @@ function DetalheCanal({ canal, admin }: { canal: Canal; admin: boolean }) {
   const [topico, setTopico] = useState(canal.topico ?? "");
   const [novo, setNovo] = useState("");
   const [papel, setPapel] = useState<PapelCanal>("membro");
+  const [nivel, setNivel] = useState<Nivel>(canal.nivel ?? 1);
+  const [baixando, setBaixando] = useState(false);
+  const salvarNivel = () =>
+    alterar.mutate({ nome: canal.nome, nivel }, { onSuccess: () => { setBaixando(false); avisar("sucesso", textos.sigilo.mudado); }, onError: falhou });
   const dentro = new Set(membros.map((m) => m.nome));
   const fora = doEspaco.filter((m) => !dentro.has(m.nome));
   // Em canal privado só o dono põe e tira gente (nem o admin do espaço).
@@ -142,6 +158,29 @@ function DetalheCanal({ canal, admin }: { canal: Canal; admin: boolean }) {
         <Input aria-label={t.topico} placeholder={t.topico} value={topico} maxLength={300} onChange={(e) => setTopico(e.target.value)} className="h-10" />
         <Button type="submit" variant="outline" className="h-10" disabled={alterar.isPending || topico.trim() === (canal.topico ?? "")}>{t.salvar}</Button>
       </form>
+      <form className="grid gap-1.5" onSubmit={(e) => {
+        e.preventDefault();
+        if (nivel < (canal.nivel ?? 1)) setBaixando(true);
+        else salvarNivel();
+      }}>
+        <div className="flex gap-2">
+          <div className="flex-1"><SeletorNivel valor={nivel} mudar={(n) => setNivel(n ?? 1)} /></div>
+          <Button type="submit" variant="outline" className="h-11 md:h-10" disabled={alterar.isPending || nivel === (canal.nivel ?? 1)}>{t.salvar}</Button>
+        </div>
+        <p className="text-xs text-muted-foreground">{textos.sigilo.canalAjuda}</p>
+      </form>
+      <AlertDialog open={baixando} onOpenChange={setBaixando}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{textos.sigilo.baixarTitulo}</AlertDialogTitle>
+            <AlertDialogDescription>{textos.sigilo.baixarDescricao}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{textos.conversa.cancelar}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={salvarNivel}>{textos.sigilo.baixar}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {gere && (
         <form className="flex gap-2" onSubmit={(e) => {
           e.preventDefault();

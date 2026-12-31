@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api/cliente";
 import { avisar } from "@/shared/lib/avisar";
 import { traduzirErro } from "@/shared/api/erros";
+import type { Nivel } from "@/features/sigilo/api";
 
 export const STATUS = ["a_fazer", "fazendo", "revisao", "feito"] as const;
 export type Status = (typeof STATUS)[number];
@@ -35,6 +36,8 @@ export interface Tarefa {
   ordem: number | null;
   etiquetas: Etiqueta[];
   checklist: { feitos: number; total: number };
+  /** Nível próprio; null = igual ao canal. */
+  nivel?: Nivel | null;
 }
 
 export interface ItemChecklist {
