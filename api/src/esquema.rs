@@ -112,6 +112,15 @@ const MIGRACOES: &[Migracao] = &[
               CREATE INDEX IF NOT EXISTS oauth_token_familia ON oauth_token(familia);
               CREATE INDEX IF NOT EXISTS oauth_token_agente ON oauth_token(agente);",
     },
+    Migracao {
+        id: 8,
+        nome: "agente criado pelo oauth",
+        // O OAuth só reaproveita agente que ele mesmo criou: um app chamado "Claude" não pode virar o `claude-jose` que a
+        // pessoa já usa com token próprio. Os criados antes desta migração (sem token próprio, com tokens OAuth) entram.
+        sql: "ALTER TABLE agente ADD COLUMN via_oauth INTEGER;
+              UPDATE agente SET via_oauth=1 WHERE token_hash IS NULL AND tipo='ia'
+                AND nome IN (SELECT agente FROM oauth_token);",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.
