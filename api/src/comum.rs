@@ -17,7 +17,7 @@ use rusqlite::{params, Connection, OptionalExtension, Params, Row, Transaction, 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::acesso::{self, Perfil};
+use crate::acesso::{self, Escopo, Perfil};
 use crate::auth::{self, Quem};
 use crate::erro::{ErroHttp, Resultado};
 use crate::{presenca, textos, Estado};
@@ -391,11 +391,16 @@ where
     F: FnOnce(&mut Connection, Quem, Perfil) -> Resultado<T> + Send + 'static,
 {
     let cabecalhos = headers.clone();
+    let escreve = metodo != Method::GET;
     com_banco(estado, headers, metodo, move |con, quem| {
         presenca::marcar_visto(con, quem.nome.as_deref())?;
         presenca::registrar_dispositivo(con, &quem, &cabecalhos)?;
         let p = Perfil::carregar(con, &quem)?;
-        f(con, quem, p)
+        let execucao = if escreve { crate::execucoes::ligar(con, &quem, &cabecalhos)? } else { None };
+        let saida = f(con, quem, p);
+        // Erro também fecha: a gravação não pode ficar ligada nesta conexão.
+        crate::execucoes::fechar(con, execucao)?;
+        saida
     })
     .await
 }
@@ -417,15 +422,23 @@ pub struct Area {
     salas: Vec<Onde>,
     grava: bool,
     escreve_na_sala: bool,
+    /// Escopo que o token precisa ter. `None`: área sem escopo próprio, que token restrito não usa.
+    escopo: Option<Escopo>,
 }
 
 impl Area {
     pub fn ler(headers: HeaderMap) -> Self {
-        Self { headers, metodo: Method::GET, salas: Vec::new(), grava: false, escreve_na_sala: false }
+        Self { headers, metodo: Method::GET, salas: Vec::new(), grava: false, escreve_na_sala: false, escopo: None }
     }
 
     pub fn escrever(metodo: Method, headers: HeaderMap) -> Self {
-        Self { headers, metodo, salas: Vec::new(), grava: true, escreve_na_sala: true }
+        Self { headers, metodo, salas: Vec::new(), grava: true, escreve_na_sala: true, escopo: None }
+    }
+
+    /// Escopo que o token precisa ter (docs/PLANO-SIGILO.md, seção 3).
+    pub fn escopo(mut self, e: Escopo) -> Self {
+        self.escopo = Some(e);
+        self
     }
 
     /// Sala do pedido, já validada.
@@ -457,14 +470,18 @@ impl Area {
         T: Send + 'static,
         F: FnOnce(&Transaction, &Quem, &Perfil) -> Resultado<T> + Send + 'static,
     {
-        let Self { headers, metodo, salas, grava, escreve_na_sala } = self;
+        let Self { headers, metodo, salas, grava, escreve_na_sala, escopo } = self;
         let escreve = metodo != Method::GET;
         let mestre = estado.token_mestre.clone();
         let (saida, mudou) = no_banco(estado, move |con| {
             let quem = auth::identificar(con, &headers, &metodo, &mestre)?;
             let p = Perfil::carregar(con, &quem)?;
-            if p.restrito() {
-                return Err(erro(StatusCode::FORBIDDEN, "escopo_insuficiente", "Token com escopo restrito só usa mensagens e canais."));
+            match escopo {
+                Some(e) => p.exigir(e)?,
+                None if p.restrito() => {
+                    return Err(erro(StatusCode::FORBIDDEN, "escopo_insuficiente", "Esta área não aceita token de escopo restrito."));
+                }
+                None => {}
             }
             if !grava {
                 // Leitura: a presença grava antes, fora da transação, para esta não precisar da trava de escrita.
@@ -473,13 +490,20 @@ impl Area {
             }
             let trava = if grava { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
             let tx = con.transaction_with_behavior(trava).map_err(erro_db)?;
+            // Escrita de agente: os passos vão para a execução dele (docs/PLANO-SIGILO.md, seção 5).
+            let execucao = if escreve { crate::execucoes::ligar(&tx, &quem, &headers)? } else { None };
             for onde in salas {
-                let sala = match onde {
-                    Onde::Sala(s) => Some(s),
-                    Onde::De(sql, id) => uma(&tx, sql, [id], |r| r.get::<_, Option<String>>(0))?.flatten(),
+                // `De` pode trazer o nível próprio do objeto na segunda coluna (`SELECT sala, nivel ...`).
+                let (sala, nivel) = match onde {
+                    Onde::Sala(s) => (Some(s), None),
+                    Onde::De(sql, id) => uma(&tx, sql, [id], |r| {
+                        Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<i64>>(1).ok().flatten()))
+                    })?
+                    .unwrap_or((None, None)),
                 };
                 if let Some(s) = sala.filter(|s| !s.is_empty()) {
                     acesso::conferir_sala(&tx, &p, &s, escreve_na_sala)?;
+                    acesso::exigir_nivel(&tx, &p, &s, nivel)?;
                 }
             }
             if grava {
@@ -488,6 +512,7 @@ impl Area {
             }
             let antes = tx.total_changes();
             let saida = f(&tx, &quem, &p)?;
+            crate::execucoes::fechar(&tx, execucao)?;
             let mudou = tx.total_changes() != antes;
             tx.commit().map_err(erro_db)?;
             Ok((saida, mudou))

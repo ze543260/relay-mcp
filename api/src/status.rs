@@ -16,6 +16,7 @@ use rusqlite::{params, params_from_iter, Connection, Row};
 use serde_json::{json, Value};
 
 use crate::auth::Quem;
+use crate::acesso::Escopo;
 use crate::comum::{self, agora, erro, executar, invalido, iso_ou_nulo, ou_nada, param_invalido, uma, Area, Corpo};
 use crate::erro::Resultado;
 use crate::presenca::ONLINE_S;
@@ -124,7 +125,7 @@ fn com_nome(nome: String, mut status: Value) -> Json<Value> {
 }
 
 async fn meu(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Value>> {
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::Perfil)
         .rodar(&e, |con, quem, _| {
             let nome = dono(quem)?;
             let status = do_banco(con, &nome)?.publico(Some(agora()), agora(), true);
@@ -155,7 +156,7 @@ async fn definir(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) ->
         let dura = segundos(c.get("dura_s"), f64::MIN, DURA_MAX_S)?.filter(|_| texto.is_some() || emoji.is_some());
         campos.extend([("texto", texto.into()), ("emoji", emoji.into()), ("expira", dura.map(|d| agora() + d).into())]);
     }
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, _| {
             let nome = dono(quem)?;
             if !campos.is_empty() {
@@ -169,7 +170,7 @@ async fn definir(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) ->
 
 async fn ocioso(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<StatusCode> {
     let parado = i64::from(comum::verdade(c.get("ocioso")));
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, _| {
             gravar(con, &dono(quem)?, vec![("ocioso", parado.into())])?;
             Ok(StatusCode::NO_CONTENT)
@@ -188,7 +189,7 @@ async fn atividade(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) 
         ),
     };
     let dura = segundos(c.get("dura_s"), 10.0, 600.0).map_err(|_| param_invalido())?.unwrap_or(180.0);
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, _| {
             let ate = atividade.map(|_| agora() + dura);
             let campos = vec![("atividade", atividade.map(str::to_owned).into()), ("atividade_ate", ate.into())];

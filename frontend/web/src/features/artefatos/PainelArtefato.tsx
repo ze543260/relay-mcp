@@ -7,7 +7,11 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { useMudarNivel, type Nivel } from "@/features/sigilo/api";
+import { SeletorNivel, SeloNivel } from "@/features/sigilo/Nivel";
 import { cn } from "@/lib/utils";
+import { traduzirErro } from "@/shared/api/erros";
+import { avisar } from "@/shared/lib/avisar";
 import { textos } from "@/shared/lib/textos";
 import { useArtefato, useMexerArtefato, useVersoes, type ArtefatoComConteudo } from "./api";
 
@@ -92,6 +96,7 @@ export default function PainelArtefato({ id, fechar, admin }: { id: number | nul
                 <span className="font-mono">#{a.id}</span>
                 <Badge variant="outline">{t.tipos[a.tipo]}</Badge>
                 <Badge variant={a.estado === "aprovado" ? "default" : "outline"}>{t.estados[a.estado]}</Badge>
+                <SeloNivel nivel={a.nivel} />
               </div>
               <SheetTitle className="text-base">{a.titulo}</SheetTitle>
               <SheetDescription className="text-xs">{t.versaoPor(a.versao_vista, a.autor_versao, a.resumo)}</SheetDescription>
@@ -109,6 +114,7 @@ export default function PainelArtefato({ id, fechar, admin }: { id: number | nul
                     <PencilIcon />{t.editar}
                   </Button>
                 )}
+                <span className="w-40"><NivelDoArtefato id={a.id} nivel={a.nivel ?? null} /></span>
                 <span className="ml-auto flex gap-1.5">
                   {a.estado !== "arquivado" && (
                     <Button size="sm" variant="outline" disabled={decidir.isPending} title={admin ? t.soHumano : undefined}
@@ -130,5 +136,14 @@ export default function PainelArtefato({ id, fechar, admin }: { id: number | nul
         )}
       </SheetContent>
     </Sheet>
+  );
+}
+
+/** Nível próprio do artefato: só sobe acima do canal. */
+function NivelDoArtefato({ id, nivel }: { id: number; nivel: Nivel | null }) {
+  const mudar = useMudarNivel();
+  return (
+    <SeletorNivel herdar valor={nivel} desabilitado={mudar.isPending}
+      mudar={(n) => mudar.mutate({ area: "artefato", id, nivel: n }, { onError: (e) => avisar("erro", traduzirErro(e).mensagem) })} />
   );
 }

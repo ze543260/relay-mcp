@@ -210,7 +210,7 @@ pub fn meus_agentes(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str) -> 
     let eu = exigir_pessoa_no_espaco(con, quem, p, espaco)?;
     let mut st = con
         .prepare(
-            "SELECT a.nome, a.criado, a.token_hash IS NOT NULL, a.escopos FROM agente a
+            "SELECT a.nome, a.criado, a.token_hash IS NOT NULL, a.escopos, a.nivel_max FROM agente a
                JOIN espaco_membro m ON m.nome=a.nome AND m.espaco=?1
               WHERE a.dono=?2 AND a.tipo='ia' AND a.revogado IS NULL ORDER BY a.nome",
         )
@@ -218,7 +218,7 @@ pub fn meus_agentes(con: &Connection, quem: &Quem, p: &Perfil, espaco: &str) -> 
     let itens = st
         .query_map([espaco, &eu], |r| {
             Ok(json!({ "nome": r.get::<_, String>(0)?, "criado_em": iso(r.get(1)?), "tem_token": r.get::<_, bool>(2)?,
-                       "escopos": json_ou_nulo(r.get(3)?) }))
+                       "escopos": json_ou_nulo(r.get(3)?), "nivel_max": r.get::<_, Option<i64>>(4)? }))
         })
         .map_err(erro_db)?
         .collect::<rusqlite::Result<Vec<_>>>()
@@ -308,7 +308,8 @@ pub fn revogar_meu_agente(con: &Connection, quem: &Quem, p: &Perfil, espaco: &st
 pub fn membros_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<Value> {
     exigir_no_espaco(con, p, espaco)?;
     let mut st = con
-        .prepare("SELECT m.nome, m.papel, m.entrou, a.tipo, a.dono FROM espaco_membro m LEFT JOIN agente a ON a.nome=m.nome \
+        .prepare("SELECT m.nome, m.papel, m.entrou, a.tipo, a.dono, m.habilitacao, a.nivel_max \
+                    FROM espaco_membro m LEFT JOIN agente a ON a.nome=m.nome \
                   WHERE m.espaco=? ORDER BY m.nome")
         .map_err(erro_db)?;
     let itens = st
@@ -317,6 +318,10 @@ pub fn membros_espaco(con: &Connection, p: &Perfil, espaco: &str) -> Resultado<V
             Ok(json!({
                 "nome": r.get::<_, String>(0)?, "papel": r.get::<_, String>(1)?, "entrou_em": iso(r.get(2)?),
                 "tipo": r.get::<_, Option<String>>(3)?, "dono": r.get::<_, Option<String>>(4)?,
+                // `habilitacao` null = o padrão do papel (3; convidado 1), em `habilitacao_efetiva`.
+                "habilitacao": r.get::<_, Option<i64>>(5)?,
+                "habilitacao_efetiva": r.get::<_, Option<i64>>(5)?.unwrap_or(if r.get::<_, String>(1)? == "convidado" { 1 } else { acesso::NIVEL_MAX }),
+                "nivel_max": r.get::<_, Option<i64>>(6)?,
             }))
         })
         .map_err(erro_db)?
@@ -360,18 +365,43 @@ pub fn por_no_espaco(con: &Connection, p: &Perfil, espaco: &str, c: &Map<String,
 
 pub fn mudar_papel_espaco(con: &Connection, p: &Perfil, espaco: &str, nome: &str, c: &Map<String, Value>) -> Resultado<Value> {
     exigir_admin_espaco(con, p, espaco)?;
-    let papel = papel_de_espaco(c.get("papel"))?;
+    let papel = match c.get("papel") {
+        None => None,
+        v => Some(papel_de_espaco(v)?),
+    };
+    // Habilitação (docs/PLANO-SIGILO.md, seção 4.4): só humano admin do espaço; `null` volta ao padrão do papel.
+    let habilitacao = match c.get("habilitacao") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(v) => Some(Some(v.as_i64().filter(|n| acesso::nivel_valido(*n)).ok_or_else(|| {
+            erro(StatusCode::BAD_REQUEST, "nivel_invalido", "Habilitação vai de 0 (público) a 3 (sigiloso).")
+        })?)),
+    };
+    if papel.is_none() && habilitacao.is_none() {
+        return Err(erro(StatusCode::BAD_REQUEST, "nada_a_mudar", "Mande `papel` ou `habilitacao`."));
+    }
+    if habilitacao.is_some() && p.dono().is_some() {
+        return Err(proibido("Agente não muda habilitação."));
+    }
     let atual: Option<String> = con
         .query_row("SELECT papel FROM espaco_membro WHERE espaco=? AND nome=?", params![espaco, nome], |r| r.get(0))
         .optional()
         .map_err(erro_db)?;
     let atual = atual.ok_or_else(|| erro(StatusCode::NOT_FOUND, "membro_inexistente", "Não é membro do espaço."))?;
+    let papel = papel.unwrap_or(atual.clone());
     if atual == "admin" && papel != "admin" && admins_do_espaco(con, espaco)? <= 1 {
         return Err(erro(StatusCode::CONFLICT, "ultimo_admin", "O espaço precisa de pelo menos um admin."));
     }
     con.execute("UPDATE espaco_membro SET papel=? WHERE espaco=? AND nome=?", params![papel, espaco, nome])
         .map_err(erro_db)?;
-    Ok(json!({ "nome": nome, "papel": papel }))
+    if let Some(h) = habilitacao {
+        con.execute("UPDATE espaco_membro SET habilitacao=? WHERE espaco=? AND nome=?", params![h, espaco, nome])
+            .map_err(erro_db)?;
+    }
+    let h: Option<i64> = con
+        .query_row("SELECT habilitacao FROM espaco_membro WHERE espaco=? AND nome=?", params![espaco, nome], |r| r.get(0))
+        .map_err(erro_db)?;
+    Ok(json!({ "nome": nome, "papel": papel, "habilitacao": h }))
 }
 
 /// Tirar do espaço tira também dos canais do espaço (o acesso já cairia pela regra; assim não sobra lixo) e leva
@@ -419,11 +449,12 @@ struct Canal {
     dono: String,
     arquivado: Option<f64>,
     criado: f64,
+    nivel: i64,
 }
 
 fn ler_canal(con: &Connection, nome: &str) -> Resultado<Option<Canal>> {
     con.query_row(
-        "SELECT nome, espaco, tipo, topico, dono, arquivado, criado FROM canal WHERE nome=?",
+        "SELECT nome, espaco, tipo, topico, dono, arquivado, criado, nivel FROM canal WHERE nome=?",
         [nome],
         |r| {
             Ok(Canal {
@@ -434,6 +465,7 @@ fn ler_canal(con: &Connection, nome: &str) -> Resultado<Option<Canal>> {
                 dono: r.get(4)?,
                 arquivado: r.get(5)?,
                 criado: r.get(6)?,
+                nivel: r.get(7)?,
             })
         },
     )
@@ -481,7 +513,7 @@ fn canal_json(con: &Connection, v: &Visao, eu: Option<&str>) -> Resultado<Value>
     let legivel = v.acesso != Acesso::Nenhum;
     let mut j = json!({
         "nome": c.nome, "titulo": titulo_canal(&c.nome, &c.espaco), "espaco": c.espaco, "tipo": c.tipo, "dono": c.dono,
-        "arquivado_em": c.arquivado.map(iso), "criado_em": iso(c.criado), "legivel": legivel,
+        "arquivado_em": c.arquivado.map(iso), "criado_em": iso(c.criado), "legivel": legivel, "nivel": c.nivel,
         "pode_escrever": v.acesso == Acesso::Escrever,
         "meu_papel": papel_no_canal(con, &c.nome, eu)?,
     });
@@ -566,6 +598,22 @@ pub fn criar_canal(con: &Connection, p: &Perfil, c: &Map<String, Value>, privado
         return Err(erro(StatusCode::FORBIDDEN, "canal_privado_desligado", "Canal privado ainda não está liberado neste servidor."));
     }
     let topico = topico(c.get("topico"))?;
+    let nivel = match c.get("nivel") {
+        None | Some(Value::Null) => 1,
+        Some(v) => {
+            let n = v.as_i64().ok_or_else(|| erro(StatusCode::BAD_REQUEST, "nivel_invalido", "Nível é um número de 0 a 3."))?;
+            if p.dono().is_some() && n != 1 {
+                return Err(proibido("Agente não escolhe nível de sigilo."));
+            }
+            if !acesso::nivel_valido(n) {
+                return Err(erro(StatusCode::BAD_REQUEST, "nivel_invalido", "Nível vai de 0 (público) a 3 (sigiloso)."));
+            }
+            if n > p.habilitacao(con, &espaco)? {
+                return Err(proibido("Você não pode criar um canal acima da sua habilitação."));
+            }
+            n
+        }
+    };
     let membros = lista_de_textos(c.get("membros"), "membros")?.unwrap_or_default();
     if membros.len() > MEMBROS_MAX {
         return Err(erro(StatusCode::BAD_REQUEST, "membros_demais", "No máximo 50 membros por pedido."));
@@ -580,8 +628,8 @@ pub fn criar_canal(con: &Connection, p: &Perfil, c: &Map<String, Value>, privado
     let tx = con.unchecked_transaction().map_err(erro_db)?;
     let t = agora();
     tx.execute(
-        "INSERT INTO canal (nome, espaco, tipo, topico, dono, criado) VALUES (?, ?, ?, ?, ?, ?)",
-        params![nome, espaco, tipo, topico, eu, t],
+        "INSERT INTO canal (nome, espaco, tipo, topico, dono, criado, nivel) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        params![nome, espaco, tipo, topico, eu, t, nivel],
     )
     .map_err(erro_db)?;
     if p.nome.is_some() {
@@ -618,6 +666,29 @@ pub fn alterar_canal(con: &Connection, p: &Perfil, nome: &str, c: &Map<String, V
         }
         let quando = comum::verdade(Some(a)).then(agora);
         con.execute("UPDATE canal SET arquivado=? WHERE nome=?", params![quando, nome]).map_err(erro_db)?;
+    }
+    if let Some(n) = c.get("nivel") {
+        // docs/PLANO-SIGILO.md, seção 4.4: dono do canal ou admin do espaço, que leiam o canal; nunca agente; nunca acima
+        // da própria habilitação (a pessoa se trancaria fora).
+        if p.dono().is_some() {
+            return Err(proibido("Agente não muda nível de sigilo."));
+        }
+        if v.acesso == Acesso::Nenhum || !(v.dono_canal || v.admin_espaco) {
+            return Err(proibido("Só o dono do canal ou o admin do espaço muda o nível."));
+        }
+        let n = n.as_i64().filter(|n| acesso::nivel_valido(*n)).ok_or_else(|| {
+            erro(StatusCode::BAD_REQUEST, "nivel_invalido", "Nível vai de 0 (público) a 3 (sigiloso).")
+        })?;
+        if n > p.habilitacao(con, &v.canal.espaco)? {
+            return Err(proibido("Você não pode pôr o canal acima da sua habilitação."));
+        }
+        if n != v.canal.nivel {
+            con.execute("UPDATE canal SET nivel=? WHERE nome=?", params![n, nome]).map_err(erro_db)?;
+            comum::registrar_evento(con, "nivel", nome, n)?;
+            let eu = quem_sou(p);
+            let rotulo = ["público", "interno", "restrito", "sigiloso"][n as usize];
+            comum::mensagem_sistema(con, nome, &format!("{eu} mudou o nível do canal para {rotulo}."))?;
+        }
     }
     detalhe_canal(con, p, nome)
 }
@@ -716,12 +787,12 @@ fn json_ou_nulo(bruto: Option<String>) -> Value {
 
 pub fn ver_escopos(con: &Connection, quem: &Quem, alvo: &str) -> Resultado<Value> {
     pode_gerir_agente(con, quem, alvo, false)?;
-    let (escopos, espacos): (Option<String>, Option<String>) = con
-        .query_row("SELECT escopos, espacos FROM agente WHERE nome=?", [alvo], |r| Ok((r.get(0)?, r.get(1)?)))
+    let (escopos, espacos, nivel_max): (Option<String>, Option<String>, Option<i64>) = con
+        .query_row("SELECT escopos, espacos, nivel_max FROM agente WHERE nome=?", [alvo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()
         .map_err(erro_db)?
         .ok_or_else(|| erro(StatusCode::NOT_FOUND, "agente_inexistente", "Agente não existe."))?;
-    Ok(json!({ "nome": alvo, "escopos": json_ou_nulo(escopos), "espacos": json_ou_nulo(espacos),
+    Ok(json!({ "nome": alvo, "escopos": json_ou_nulo(escopos), "espacos": json_ou_nulo(espacos), "nivel_max": nivel_max,
                "disponiveis": Escopo::todos().iter().map(|e| e.nome()).collect::<Vec<_>>() }))
 }
 
@@ -749,6 +820,16 @@ pub fn definir_escopos(con: &Connection, quem: &Quem, alvo: &str, c: &Map<String
     if n == 0 {
         return Err(erro(StatusCode::NOT_FOUND, "agente_inexistente", "Agente não existe."));
     }
+    // Teto de sigilo do agente (docs/PLANO-SIGILO.md, seção 4.2): só muda quando vem no pedido; `null` tira o teto.
+    if let Some(v) = c.get("nivel_max") {
+        let teto = match v {
+            Value::Null => None,
+            v => Some(v.as_i64().filter(|n| acesso::nivel_valido(*n)).ok_or_else(|| {
+                erro(StatusCode::BAD_REQUEST, "nivel_invalido", "Teto vai de 0 (público) a 3 (sigiloso).")
+            })?),
+        };
+        con.execute("UPDATE agente SET nivel_max=? WHERE nome=?", params![teto, alvo]).map_err(erro_db)?;
+    }
     tracing::info!("escopos de {alvo} mudados por {:?}", quem.nome);
     ver_escopos(con, quem, alvo)
 }
@@ -760,9 +841,14 @@ where
     T: Send + 'static,
     F: FnOnce(&Connection, &Perfil, &Quem) -> Resultado<T> + Send + 'static,
 {
+    let cabecalhos = headers.clone();
+    let escreve = metodo != Method::GET;
     comum::com_banco(estado, headers, metodo, move |con, quem| {
         let p = Perfil::carregar(con, &quem)?;
-        f(con, &p, &quem)
+        let execucao = if escreve { crate::execucoes::ligar(con, &quem, &cabecalhos)? } else { None };
+        let saida = f(con, &p, &quem);
+        crate::execucoes::fechar(con, execucao)?;
+        saida
     })
     .await
 }
@@ -872,7 +958,7 @@ mod testes {
     use crate::esquema::testes::migrado;
 
     fn quem(nome: &str, admin: bool) -> Quem {
-        Quem { nome: Some(nome.into()), admin, via_cookie: false, mestre: false }
+        Quem { nome: Some(nome.into()), admin, via_cookie: false, mestre: false, oauth: None }
     }
 
     fn perfil(con: &Connection, nome: &str) -> Perfil {

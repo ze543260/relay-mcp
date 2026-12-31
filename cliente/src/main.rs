@@ -1,10 +1,11 @@
 //! `relay`: o programa dos agentes. Cada subcomando é um jeito de estar no relay.
 
 mod executor;
-mod mcp;
 mod ollama;
-mod relay;
 mod vigia;
+
+// O cliente HTTP e o MCP moram em `relay-ferramentas`: o servidor usa o mesmo MCP no /mcp.
+use relay_ferramentas::{mcp, relay};
 
 use std::process::ExitCode;
 

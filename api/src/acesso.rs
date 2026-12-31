@@ -19,6 +19,21 @@ pub enum Escopo {
     CanalEscrever,
     CanalGerir,
     EspacoGerir,
+    TarefaLer,
+    TarefaEscrever,
+    MemoriaLer,
+    MemoriaEscrever,
+    ArtefatoLer,
+    ArtefatoEscrever,
+    ArquivoLer,
+    ArquivoEscrever,
+    FluxoLer,
+    FluxoPedir,
+    Reuniao,
+    Jira,
+    Perfil,
+    AgenteGerir,
+    ExecucaoLer,
 }
 
 impl Escopo {
@@ -28,11 +43,35 @@ impl Escopo {
             Escopo::CanalEscrever => "canal:escrever",
             Escopo::CanalGerir => "canal:gerir",
             Escopo::EspacoGerir => "espaco:gerir",
+            Escopo::TarefaLer => "tarefa:ler",
+            Escopo::TarefaEscrever => "tarefa:escrever",
+            Escopo::MemoriaLer => "memoria:ler",
+            Escopo::MemoriaEscrever => "memoria:escrever",
+            Escopo::ArtefatoLer => "artefato:ler",
+            Escopo::ArtefatoEscrever => "artefato:escrever",
+            Escopo::ArquivoLer => "arquivo:ler",
+            Escopo::ArquivoEscrever => "arquivo:escrever",
+            Escopo::FluxoLer => "fluxo:ler",
+            Escopo::FluxoPedir => "fluxo:pedir",
+            Escopo::Reuniao => "reuniao",
+            Escopo::Jira => "jira",
+            Escopo::Perfil => "perfil",
+            Escopo::AgenteGerir => "agente:gerir",
+            Escopo::ExecucaoLer => "execucao:ler",
         }
     }
 
-    pub fn todos() -> [Escopo; 4] {
-        [Escopo::CanalLer, Escopo::CanalEscrever, Escopo::CanalGerir, Escopo::EspacoGerir]
+    pub fn todos() -> [Escopo; 19] {
+        use Escopo::*;
+        [
+            CanalLer, CanalEscrever, CanalGerir, EspacoGerir, TarefaLer, TarefaEscrever, MemoriaLer, MemoriaEscrever,
+            ArtefatoLer, ArtefatoEscrever, ArquivoLer, ArquivoEscrever, FluxoLer, FluxoPedir, Reuniao, Jira, Perfil,
+            AgenteGerir, ExecucaoLer,
+        ]
+    }
+
+    pub fn do_nome(nome: &str) -> Option<Escopo> {
+        Escopo::todos().into_iter().find(|e| e.nome() == nome)
     }
 }
 
@@ -56,6 +95,22 @@ pub struct Perfil {
     escopos: Option<HashSet<String>>,
     /// `None` = todos os espaços de que é membro.
     espacos: Option<HashSet<String>>,
+    /// Teto de sigilo do token (agente ou OAuth). `None` = sem teto próprio.
+    nivel_max: Option<i64>,
+    /// Dono do agente: a habilitação dele no espaço também corta a do agente.
+    dono: Option<String>,
+}
+
+/// Níveis de sigilo (docs/PLANO-SIGILO.md, seção 4.1): 0 público, 1 interno, 2 restrito, 3 sigiloso.
+pub const NIVEL_MAX: i64 = 3;
+
+pub fn nivel_valido(n: i64) -> bool {
+    (0..=NIVEL_MAX).contains(&n)
+}
+
+/// Habilitação de uma linha de `espaco_membro` (alias `t`), com o padrão do papel quando é NULL.
+fn hab_linha(t: &str) -> String {
+    format!("COALESCE({t}.habilitacao, CASE {t}.papel WHEN 'convidado' THEN 1 ELSE {NIVEL_MAX} END)")
 }
 
 fn lista_json(bruto: Option<String>) -> Option<HashSet<String>> {
@@ -69,31 +124,94 @@ fn lista_json(bruto: Option<String>) -> Option<HashSet<String>> {
 impl Perfil {
     pub fn carregar(con: &Connection, quem: &Quem) -> Resultado<Perfil> {
         let Some(nome) = quem.nome.clone().filter(|_| !quem.mestre) else {
-            return Ok(Perfil { nome: quem.nome.clone(), mestre: true, escopos: None, espacos: None });
+            return Ok(Perfil { nome: quem.nome.clone(), mestre: true, escopos: None, espacos: None, nivel_max: None, dono: None });
         };
-        let (escopos, espacos): (Option<String>, Option<String>) = con
-            .query_row("SELECT escopos, espacos FROM agente WHERE nome=?", [&nome], |r| Ok((r.get(0)?, r.get(1)?)))
+        let (escopos, espacos, nivel_max, dono): (Option<String>, Option<String>, Option<i64>, Option<String>) = con
+            .query_row("SELECT escopos, espacos, nivel_max, dono FROM agente WHERE nome=?", [&nome], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()
             .map_err(erro_db)?
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, None, None));
+        let dono = dono.filter(|d| !d.is_empty() && *d != nome);
+        // O teto do agente vale também na sessão do navegador dele; a pessoa (sem dono) não tem teto próprio.
+        let base = |escopos, espacos| Perfil { nome: Some(nome.clone()), mestre: false, escopos, espacos, nivel_max, dono: dono.clone() };
         // JSON quebrado em `escopos` vira "nada": falhar fechado é melhor que liberar tudo.
         let escopos = if quem.via_cookie {
             None
         } else {
             match escopos {
                 None => None,
-                Some(b) => Some(match serde_json::from_str::<Vec<String>>(&b) {
-                    Ok(v) if v.iter().any(|e| e == "*") => return Ok(Perfil::novo(nome, None, lista_json(espacos))),
-                    Ok(v) => v.into_iter().collect(),
-                    Err(_) => HashSet::new(),
-                }),
+                Some(b) => match serde_json::from_str::<Vec<String>>(&b) {
+                    Ok(v) if v.iter().any(|e| e == "*") => None,
+                    Ok(v) => Some(v.into_iter().collect()),
+                    Err(_) => Some(HashSet::new()),
+                },
             }
         };
-        Ok(Perfil::novo(nome, escopos, lista_json(espacos)))
+        let espacos = lista_json(espacos);
+        // Token OAuth: só o que a pessoa escolheu no consentimento, e nunca além do que o agente já pode.
+        let Some(t) = &quem.oauth else { return Ok(base(escopos, espacos)) };
+        let do_token: HashSet<String> = t.escopos.iter().cloned().collect();
+        let escopos = Some(match escopos {
+            Some(do_agente) => do_agente.intersection(&do_token).cloned().collect(),
+            None => do_token,
+        });
+        let espacos = Some(match espacos {
+            Some(do_agente) => do_agente.into_iter().filter(|e| t.espacos.contains(e)).collect(),
+            None => t.espacos.iter().cloned().collect(),
+        });
+        let mut p = base(escopos, espacos);
+        p.nivel_max = Some(p.nivel_max.map_or(t.nivel_max, |n| n.min(t.nivel_max)));
+        Ok(p)
     }
 
-    fn novo(nome: String, escopos: Option<HashSet<String>>, espacos: Option<HashSet<String>>) -> Perfil {
-        Perfil { nome: Some(nome), mestre: false, escopos, espacos }
+    /// Teto vindo do token (`NIVEL_MAX` se não houver).
+    fn teto(&self) -> i64 {
+        self.nivel_max.unwrap_or(NIVEL_MAX).clamp(-1, NIVEL_MAX)
+    }
+
+    pub fn dono(&self) -> Option<&str> {
+        self.dono.as_deref()
+    }
+
+    /// Habilitação efetiva num espaço: a da pessoa, cortada pela do dono (se for agente) e pelo teto do token.
+    /// Quem não é membro fica com -1 (não lê nem o público).
+    pub fn habilitacao(&self, con: &Connection, espaco: &str) -> Resultado<i64> {
+        if self.mestre {
+            return Ok(NIVEL_MAX);
+        }
+        let Some(nome) = self.nome.as_deref() else { return Ok(-1) };
+        let de = |quem: &str| -> Resultado<Option<i64>> {
+            con.query_row(
+                &format!("SELECT {} FROM espaco_membro t WHERE t.espaco=? AND t.nome=?", hab_linha("t")),
+                params![espaco, quem],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(erro_db)
+        };
+        let mut h = de(nome)?.unwrap_or(-1);
+        if let Some(d) = self.dono.as_deref()
+            && let Some(hd) = de(d)?
+        {
+            h = h.min(hd);
+        }
+        Ok(h.min(self.teto()))
+    }
+
+    /// Expressão SQL da habilitação efetiva, para quem tem a linha de `espaco_membro` em `em` e o espaço em `col_espaco`.
+    /// Devolve o argumento do `?` (o dono; `''` quando não há).
+    fn hab_sql(&self, em: &str, col_espaco: &str) -> (String, String) {
+        let teto = self.teto();
+        (
+            format!(
+                "MIN({}, COALESCE((SELECT {} FROM espaco_membro d WHERE d.espaco={col_espaco} AND d.nome=?), {NIVEL_MAX}), {teto})",
+                hab_linha(em),
+                hab_linha("d")
+            ),
+            self.dono.clone().unwrap_or_default(),
+        )
     }
 
     pub fn tem(&self, e: Escopo) -> bool {
@@ -172,13 +290,16 @@ pub fn acesso_canal(con: &Connection, p: &Perfil, canal: &str) -> Resultado<Aces
     if let Some(origem) = sala_da_reuniao(con, canal)? {
         return acesso_canal(con, p, &origem);
     }
-    let linha: Option<(String, String, bool)> = con
-        .query_row("SELECT espaco, tipo, arquivado IS NOT NULL FROM canal WHERE nome=?", [canal], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    let linha: Option<(String, String, bool, i64)> = con
+        .query_row("SELECT espaco, tipo, arquivado IS NOT NULL, nivel FROM canal WHERE nome=?", [canal], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })
         .optional()
         .map_err(erro_db)?;
-    let Some((espaco, tipo, arquivado)) = linha else { return Ok(Acesso::Nenhum) };
+    let Some((espaco, tipo, arquivado, nivel)) = linha else { return Ok(Acesso::Nenhum) };
+    if nivel > p.habilitacao(con, &espaco)? {
+        return Ok(Acesso::Nenhum);
+    }
     let bruto = if p.mestre {
         if arquivado { Acesso::Ler } else { Acesso::Escrever }
     } else {
@@ -249,14 +370,28 @@ pub fn canais_legiveis(con: &Connection, p: &Perfil, espaco: Option<&str>) -> Re
             ))
         })
         .map_err(erro_db)?;
+    let todos: Vec<_> = linhas.collect::<Result<_, _>>().map_err(erro_db)?;
+    drop(st);
+    let mut habs = std::collections::HashMap::new();
     let mut saida = Vec::new();
-    for l in linhas {
-        let (canal, esp, tipo, arquivado, pe, pc) = l.map_err(erro_db)?;
+    for (canal, esp, tipo, arquivado, pe, pc) in todos {
         let pode = p.mestre || {
             let f = Fatos { tipo: &tipo, arquivado, papel_espaco: pe.as_deref(), papel_canal: pc.as_deref() };
             decidir(&f, p.espaco_liberado(&esp)) != Acesso::Nenhum
         };
-        if pode {
+        if !pode {
+            continue;
+        }
+        let nivel: i64 = con.query_row("SELECT nivel FROM canal WHERE nome=?", [&canal], |r| r.get(0)).map_err(erro_db)?;
+        let hab = match habs.get(&esp) {
+            Some(h) => *h,
+            None => {
+                let h = p.habilitacao(con, &esp)?;
+                habs.insert(esp.clone(), h);
+                h
+            }
+        };
+        if nivel <= hab {
             saida.push(canal);
         }
     }
@@ -320,13 +455,15 @@ pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
         Some(lista) => format!("c.espaco IN ({})", vec!["?"; lista.len()].join(",")),
     };
     let padrao = if p.espaco_liberado(crate::esquema::ESPACO_PADRAO) { "1" } else { "0" };
+    let (hab, dono) = p.hab_sql("em", "c.espaco");
     let ilegiveis = format!(
         "SELECT c.nome FROM canal c \
            LEFT JOIN espaco_membro em ON em.espaco=c.espaco AND em.nome=? \
            LEFT JOIN canal_membro cm ON cm.canal=c.nome AND cm.nome=? \
           WHERE em.papel IS NULL OR NOT ({espacos}) \
              OR (c.tipo='privado' AND cm.papel IS NULL) \
-             OR (c.tipo!='privado' AND em.papel='convidado' AND cm.papel IS NULL)"
+             OR (c.tipo!='privado' AND em.papel='convidado' AND cm.papel IS NULL) \
+             OR c.nivel > {hab}"
     );
     let sql = format!(
         "(({coluna} IS NULL OR ({coluna} NOT IN ({ilegiveis}) \
@@ -340,9 +477,60 @@ pub fn filtro_legiveis(p: &Perfil, coluna: &str) -> (String, Vec<String>) {
         l.sort();
         args.extend(l);
     }
+    args.push(dono);
     args.extend(args.clone()); // `ilegiveis` aparece duas vezes
     args.push(nome);
     (sql, args)
+}
+
+/// Condição SQL "o nível próprio do item em `col_nivel` cabe na habilitação de quem pede no canal `col_sala`". Junta
+/// com `filtro_legiveis` (que já cuida do nível do canal). Item sem nível próprio passa. Mestre: sem filtro.
+pub fn filtro_nivel_item(p: &Perfil, col_sala: &str, col_nivel: &str) -> (String, Vec<String>) {
+    if p.mestre {
+        return ("1".to_owned(), Vec::new());
+    }
+    let (hab, dono) = p.hab_sql("em", "c.espaco");
+    let teto = p.teto();
+    (
+        format!(
+            "({col_nivel} IS NULL OR {col_nivel} <= COALESCE((SELECT {hab} FROM canal c \
+               LEFT JOIN espaco_membro em ON em.espaco=c.espaco AND em.nome=? WHERE c.nome={col_sala}), {teto}))"
+        ),
+        vec![dono, p.nome.clone().unwrap_or_default()],
+    )
+}
+
+/// Habilitação de quem pede na sala (canal ou sala antiga do espaço padrão).
+pub fn habilitacao_na_sala(con: &Connection, p: &Perfil, sala: &str) -> Resultado<i64> {
+    let origem = sala_da_reuniao(con, sala)?.unwrap_or_else(|| sala.to_owned());
+    let espaco: Option<String> =
+        con.query_row("SELECT espaco FROM canal WHERE nome=?", [&origem], |r| r.get(0)).optional().map_err(erro_db)?;
+    let espaco = match espaco {
+        Some(e) => e,
+        None => espaco_do_nome(con, &origem)?,
+    };
+    p.habilitacao(con, &espaco)
+}
+
+/// Item com nível próprio acima da habilitação: 404, como canal privado (não revela que existe).
+pub fn exigir_nivel(con: &Connection, p: &Perfil, sala: &str, nivel: Option<i64>) -> Resultado<()> {
+    match nivel {
+        Some(n) if !p.mestre && n > habilitacao_na_sala(con, p, sala)? => {
+            Err(ErroHttp::novo(StatusCode::NOT_FOUND, "inexistente", "Não encontrado."))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Nível novo para um item: válido e dentro da habilitação de quem muda (senão a pessoa se tranca fora).
+pub fn conferir_nivel_novo(con: &Connection, p: &Perfil, sala: &str, nivel: i64) -> Resultado<()> {
+    if !nivel_valido(nivel) {
+        return Err(ErroHttp::novo(StatusCode::BAD_REQUEST, "nivel_invalido", "Nível vai de 0 (público) a 3 (sigiloso)."));
+    }
+    if nivel > habilitacao_na_sala(con, p, sala)? {
+        return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "nivel_acima", "Você não pode pôr um nível acima da sua habilitação."));
+    }
+    Ok(())
 }
 
 /// Do espaço padrão? O que é da equipe dona do servidor (Jira, avisos em #geral) não vale para os outros espaços.
@@ -412,7 +600,7 @@ mod testes {
     use crate::esquema::testes::migrado;
 
     fn quem(nome: &str) -> Quem {
-        Quem { nome: Some(nome.into()), admin: false, via_cookie: false, mestre: false }
+        Quem { nome: Some(nome.into()), admin: false, via_cookie: false, mestre: false, oauth: None }
     }
 
     fn perfil(con: &Connection, nome: &str) -> Perfil {
@@ -473,7 +661,7 @@ mod testes {
     fn mestre_le_tudo_inclusive_privado() {
         let con = migrado();
         con.execute("UPDATE canal SET tipo='privado' WHERE nome='front'", []).unwrap();
-        let m = Perfil::carregar(&con, &Quem { nome: None, admin: true, via_cookie: false, mestre: true }).unwrap();
+        let m = Perfil::carregar(&con, &Quem { nome: None, admin: true, via_cookie: false, mestre: true, oauth: None }).unwrap();
         assert_eq!(acesso_canal(&con, &m, "front").unwrap(), Acesso::Escrever);
         assert_eq!(canais_legiveis(&con, &m, None).unwrap().len(), 4);
     }
@@ -510,7 +698,7 @@ mod testes {
     fn sessao_de_navegador_ignora_escopos_do_agente() {
         let con = migrado();
         con.execute("UPDATE agente SET escopos='[]' WHERE nome='joao'", []).unwrap();
-        let p = Perfil::carregar(&con, &Quem { nome: Some("joao".into()), admin: false, via_cookie: true, mestre: false })
+        let p = Perfil::carregar(&con, &Quem { nome: Some("joao".into()), admin: false, via_cookie: true, mestre: false, oauth: None })
             .unwrap();
         assert!(!p.restrito());
         assert_eq!(acesso_canal(&con, &p, "geral").unwrap(), Acesso::Escrever);

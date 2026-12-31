@@ -20,8 +20,10 @@ lettre = { version = "0.11.26", default-features = false, features = ["tokio1", 
 mime_guess = "2.0.5"
 percent-encoding = "2"
 regex.workspace = true
+relay-ferramentas = { path = "../ferramentas" }
 relay-fluxos = { path = "../fluxos" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true

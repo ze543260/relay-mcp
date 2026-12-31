@@ -8,7 +8,13 @@ import { Progress } from "@/components/ui/progress";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { VerExecucaoDoItem } from "@/features/execucoes/Execucoes";
+import { useIdentidades } from "@/features/identidade/identidade";
+import { useMudarNivel } from "@/features/sigilo/api";
+import { SeletorNivel, SeloNivel } from "@/features/sigilo/Nivel";
 import { cn } from "@/lib/utils";
+import { traduzirErro } from "@/shared/api/erros";
+import { avisar } from "@/shared/lib/avisar";
 import { textos } from "@/shared/lib/textos";
 import Markdown from "@/shared/markdown/Markdown";
 import {
@@ -62,7 +68,34 @@ function Detalhes({ tarefa, alterar, membros }: {
           {[...new Set([...(tarefa.responsavel ? [tarefa.responsavel] : []), ...membros])].map((n) => <option key={n} value={n}>{n}</option>)}
         </NativeSelect>
       </Campo>
+      <NivelDaTarefa tarefa={tarefa} />
     </div>
+  );
+}
+
+/** Tarefa criada por agente: atalho para o que ele fez (e desfazer). */
+function ExecucaoDaTarefa({ tarefa }: { tarefa: TarefaCompleta }) {
+  const identidade = useIdentidades();
+  const [aberta, setAberta] = useState(false);
+  if (!identidade(tarefa.criada_por).ia) return null;
+  return (
+    <>
+      <button type="button" onClick={() => setAberta(true)} className="ml-auto rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground">
+        {textos.execucoes.verExecucao}
+      </button>
+      {aberta && <VerExecucaoDoItem area="tarefa" alvo={tarefa.id} fechar={() => setAberta(false)} />}
+    </>
+  );
+}
+
+/** Nível próprio da tarefa: só sobe acima do canal. O servidor recusa agente e nível acima da habilitação. */
+function NivelDaTarefa({ tarefa }: { tarefa: TarefaCompleta }) {
+  const mudar = useMudarNivel();
+  return (
+    <Campo rotulo={textos.sigilo.nivel}>
+      <SeletorNivel herdar valor={tarefa.nivel ?? null} desabilitado={mudar.isPending}
+        mudar={(nivel) => mudar.mutate({ area: "tarefa", id: tarefa.id, nivel }, { onError: (e) => avisar("erro", traduzirErro(e).mensagem) })} />
+    </Campo>
   );
 }
 
@@ -220,6 +253,8 @@ export default function PainelTarefa({ id, sala, membros, fechar }: {
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <span className="font-mono">#{tarefa.id}</span>
                 <IconePrioridade prioridade={tarefa.prioridade} />
+                <SeloNivel nivel={tarefa.nivel} />
+                <ExecucaoDaTarefa tarefa={tarefa} />
               </div>
               <SheetTitle className="sr-only">{tarefa.titulo}</SheetTitle>
               <Input value={titulo ?? tarefa.titulo} onChange={(e) => setTitulo(e.target.value)} onBlur={salvarTitulo}

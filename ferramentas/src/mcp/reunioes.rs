@@ -84,7 +84,7 @@ impl Servidor {
         let corpo = json!({ "sala": p.sala, "participantes": p.participantes, "formato": p.formato, "titulo": p.titulo,
                             "pauta": p.pauta, "minutos": (p.minutos != 0).then_some(p.minutos) });
         let r: Reuniao = self.escrever(Method::POST, "/reunioes", corpo).await?;
-        Ok(r.resumo(&self.relay.nome))
+        Ok(r.resumo(&self.relay().nome))
     }
 
     /// Espera até ser a sua vez na reunião (máx. 300 s). Quando for, leia o canal da reunião
@@ -98,14 +98,14 @@ impl Servidor {
             "aberta" => "Ainda não é sua vez.\n",
             _ => "",
         };
-        Ok(format!("{aviso}{}", r.resumo(&self.relay.nome)))
+        Ok(format!("{aviso}{}", r.resumo(&self.relay().nome)))
     }
 
     /// Termina a sua fala no item atual e passa a vez ao próximo participante.
     #[tool]
     async fn passar_vez(&self, Parameters(p): Parameters<PassarVez>) -> Texto {
         let r: Reuniao = self.escrever(Method::POST, &format!("/reunioes/{}/passar", p.reuniao), json!({})).await?;
-        Ok(r.resumo(&self.relay.nome))
+        Ok(r.resumo(&self.relay().nome))
     }
 
     /// Encerra a reunião com a ata (decisões em Markdown). Cada ação {titulo, responsavel}
@@ -119,7 +119,7 @@ impl Servidor {
         let ids = |ids: &[i64], vazio: &str| if ids.is_empty() { vazio.to_owned() } else { format!("{ids:?}") };
         Ok(format!(
             "{}\nTarefas criadas: {}\nFatos aguardando confirmação: {}",
-            r.resumo(&self.relay.nome),
+            r.resumo(&self.relay().nome),
             ids(&r.tarefas_criadas, "nenhuma"),
             ids(&r.fatos_candidatos, "nenhum")
         ))
