@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { Nivel } from "@/features/sigilo/api";
 import { api } from "@/shared/api/cliente";
 
 // Espaços, canais, membros e agentes próprios (relay-api: /espacos*, /canais*, /agentes/*/escopos).
@@ -31,6 +32,8 @@ export interface Canal {
   meu_papel: PapelCanal | null;
   topico?: string | null;
   membros?: number;
+  /** Nível de sigilo do canal (0 público … 3 sigiloso). Servidor antigo não manda. */
+  nivel?: Nivel;
 }
 
 export interface Membro<P> {
@@ -39,6 +42,11 @@ export interface Membro<P> {
   /** Só na lista do espaço, e só em servidor novo. */
   tipo?: "ia" | "humano" | null;
   dono?: string | null;
+  /** Só na lista do espaço: null = padrão do papel. */
+  habilitacao?: Nivel | null;
+  habilitacao_efetiva?: Nivel;
+  /** Teto de sigilo do agente; null = sem teto. */
+  nivel_max?: Nivel | null;
 }
 
 export interface MeuAgente {
@@ -46,6 +54,7 @@ export interface MeuAgente {
   criado_em: string;
   tem_token: boolean;
   escopos: string[] | null;
+  nivel_max?: Nivel | null;
 }
 
 export interface ConviteEspaco {
@@ -129,11 +138,11 @@ export const useCriarEspaco = () =>
   useMudar((d: { id: string; nome: string }) => api<Espaco>("/espacos", { metodo: "POST", corpo: d }), "espacos", "canais");
 
 export const useCriarCanal = () =>
-  useMudar((d: { nome: string; espaco: string; tipo: "publico" | "privado"; topico: string }) =>
+  useMudar((d: { nome: string; espaco: string; tipo: "publico" | "privado"; topico: string; nivel?: Nivel }) =>
     api<Canal>("/canais", { metodo: "POST", corpo: d }), "canais", "salas");
 
 export const useAlterarCanal = () =>
-  useMudar(({ nome, ...corpo }: { nome: string; topico?: string; arquivado?: boolean }) =>
+  useMudar(({ nome, ...corpo }: { nome: string; topico?: string; arquivado?: boolean; nivel?: Nivel }) =>
     api<Canal>(`/canais/${e(nome)}`, { metodo: "PATCH", corpo }), "canais", "salas");
 
 export const usePorNoCanal = () =>
@@ -145,8 +154,8 @@ export const useTirarDoCanal = () =>
     api<void>(`/canais/${e(d.canal)}/membros/${e(d.nome)}`, { metodo: "DELETE" }), "canal-membros", "canais");
 
 export const useMudarPapel = () =>
-  useMudar((d: { espaco: string; nome: string; papel: PapelEspaco }) =>
-    api(`/espacos/${e(d.espaco)}/membros/${e(d.nome)}`, { metodo: "PATCH", corpo: { papel: d.papel } }), "espaco-membros", "espacos");
+  useMudar(({ espaco, nome, ...corpo }: { espaco: string; nome: string; papel?: PapelEspaco; habilitacao?: Nivel | null }) =>
+    api(`/espacos/${e(espaco)}/membros/${e(nome)}`, { metodo: "PATCH", corpo }), "espaco-membros", "espacos", "canais");
 
 export const useTirarDoEspaco = () =>
   useMudar((d: { espaco: string; nome: string }) =>
@@ -185,7 +194,11 @@ export const useCriarMeuAgente = () =>
   }, "meus-agentes", "espaco-membros", "agentes");
 
 export const useMudarAcesso = () =>
-  useMudar((d: { nome: string; acesso: Acesso }) => definirAcesso(d.nome, d.acesso), "meus-agentes");
+  useMudar((d: { nome: string; acesso: Acesso; nivelMax?: Nivel | null }) =>
+    api(`/agentes/${e(d.nome)}/escopos`, {
+      metodo: "PUT",
+      corpo: d.nivelMax === undefined ? { escopos: ACESSOS[d.acesso] } : { escopos: ACESSOS[d.acesso], nivel_max: d.nivelMax },
+    }), "meus-agentes", "espaco-membros");
 
 export const useRevogarMeuAgente = () =>
   useMudar((d: { espaco: string; nome: string }) =>

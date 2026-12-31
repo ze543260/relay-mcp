@@ -27,7 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_stream::StreamExt;
 use tokio_util::io::ReaderStream;
 
-use crate::acesso::{self, Perfil};
+use crate::acesso::{self, Perfil, Escopo};
 use crate::auth::Quem;
 use crate::comum::{self, agora, coluna, erro, executar, invalido, iso, linhas, nao_encontrado, nome_da_query, uma, Area, Consulta, Rota};
 use crate::erro::{ErroHttp, Resultado};
@@ -105,7 +105,7 @@ async fn info(State(e): State<Arc<Estado>>, Rota(id): Rota<String>, h: HeaderMap
     if !id_valido(&id) {
         return Err(inexistente());
     }
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::ArquivoLer)
         .rodar(&e, move |con, quem, p| {
             let a = visivel(con, quem, p, &id)?;
             Ok(Json(json!({ "id": id, "nome": a.nome, "tipo": a.tipo, "tamanho": a.tamanho, "de": a.de, "criado_em": iso(a.criado),
@@ -118,7 +118,7 @@ async fn da_sala(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Res
     let sala = q.sala()?;
     let limite = q.inteiro("limite").map_err(|_| invalido("limite_invalido", "`limite` deve ser um número."))?.unwrap_or(50).clamp(1, 200);
     let termo = cortar(&q.get("q").unwrap_or("").trim().to_lowercase(), 200);
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::ArquivoLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let mut filtro = vec!["m.sala=?", "m.para IS NULL"];
@@ -213,7 +213,7 @@ async fn subir(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta, corpo: B
     let bruto = Some(cabecalho("x-nome")).filter(|n| !n.is_empty()).or_else(|| q.texto("nome")).unwrap_or_default();
     let nome = nome_limpo(&percent_decode_str(&bruto).decode_utf8_lossy());
     let tipo = tipo_do_envio(&cabecalho("content-type"), &nome);
-    let de = Area::escrever(Method::POST, h)
+    let de = Area::escrever(Method::POST, h).escopo(Escopo::ArquivoEscrever)
         .rodar(&e, move |_, quem, _| {
             let de = nome_da_query(quem, &q)?;
             ENVIOS.gastar(&de, "Devagar: limite de envio atingido.")?;
@@ -245,7 +245,7 @@ async fn baixar(State(e): State<Arc<Estado>>, Rota(id): Rota<String>, h: HeaderM
         return Err(inexistente());
     }
     let caminho = e.pasta_arquivos.join(&id);
-    let anexo = Area::ler(h).rodar(&e, move |con, quem, p| visivel(con, quem, p, &id)).await?;
+    let anexo = Area::ler(h).escopo(Escopo::ArquivoLer).rodar(&e, move |con, quem, p| visivel(con, quem, p, &id)).await?;
     let arquivo = tokio::fs::File::open(&caminho).await.map_err(|_| inexistente())?;
     let tamanho = arquivo.metadata().await.map_err(|x| ErroHttp::interno("ler anexo", x))?.len();
 

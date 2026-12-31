@@ -11,7 +11,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection, Row};
 use serde_json::{json, Value};
 
-use crate::acesso::{filtro_legiveis, filtro_pessoas};
+use crate::acesso::{filtro_legiveis, filtro_nivel_item, filtro_pessoas, Escopo};
 use crate::comum::{self, coluna, eu_de, invalido, iso, linhas, Area, Consulta};
 use crate::erro::Resultado;
 use crate::mensagens::filtro_visiveis;
@@ -77,7 +77,7 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     }
     let limite = q.inteiro("limite")?.unwrap_or(LIMITE_PADRAO).clamp(1, LIMITE_MAX);
     let sala = q.texto("sala");
-    let mut area = Area::ler(h);
+    let mut area = Area::ler(h).escopo(Escopo::CanalLer);
     if let Some(s) = &sala {
         comum::validar_sala(s)?;
         area = area.sala(s);
@@ -85,7 +85,12 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     area.rodar(&e, move |con, quem, p| {
         let sala = sala.as_deref();
         let (like, termo) = (like(&texto), consulta_fts(&texto));
-        let com_titulo = || Filtro::novo("titulo LIKE ? ESCAPE '\\'", [like.clone()]).na_sala("sala", sala).e(filtro_legiveis(p, "sala"));
+        let com_titulo = || {
+            Filtro::novo("titulo LIKE ? ESCAPE '\\'", [like.clone()])
+                .na_sala("sala", sala)
+                .e(filtro_legiveis(p, "sala"))
+                .e(filtro_nivel_item(p, "sala", "nivel"))
+        };
 
         let salas = Filtro::novo("sala LIKE ? ESCAPE '\\'", [like.clone()]).e(filtro_legiveis(p, "sala")).buscar(
             con,
@@ -114,6 +119,7 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
             fatos = Filtro::novo("fato_busca MATCH ? AND f.estado='vigente'", [termo.clone()])
                 .na_sala("f.sala", sala)
                 .e(filtro_legiveis(p, "f.sala"))
+                .e(filtro_nivel_item(p, "f.sala", "f.nivel"))
                 .buscar(
                     con,
                     "f.id, f.sala, f.sujeito, f.predicado, f.objeto FROM fato_busca JOIN fato f ON f.id=fato_busca.rowid",

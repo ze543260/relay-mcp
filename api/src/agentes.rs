@@ -17,7 +17,7 @@ use rusqlite::types::FromSql;
 use rusqlite::{params, params_from_iter, Connection};
 use serde_json::{json, Value};
 
-use crate::acesso;
+use crate::acesso::{self, Escopo};
 use crate::auth;
 use crate::comum::{
     self, agora, conflito, erro_db, executar, invalido, iso, linhas, mensagem_sistema, nao_encontrado, nome_de, ou_nada, proibido,
@@ -59,7 +59,7 @@ fn por_nome<T: FromSql>(con: &Connection, sql: &str) -> Resultado<HashMap<String
 
 /// Participantes que quem pede pode conhecer, com presença, status, apelido e foto.
 async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Value>> {
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::AgenteGerir)
         .rodar(&e, |con, quem, p| {
             let (conhecidos, args) = acesso::filtro_pessoas(quem, p, "x.nome");
             let sql = format!(
@@ -108,7 +108,7 @@ async fn criar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> R
         return Err(invalido("tipo_invalido", "Tipo deve ser 'ia' ou 'humano'."));
     }
     let token = format!("rly_{}", sessao::novo_id()?);
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::AgenteGerir)
         .rodar(&e, move |con, quem, _| {
             if !quem.admin {
                 return Err(proibido("Só o admin cria agentes."));
@@ -130,7 +130,7 @@ async fn criar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> R
 }
 
 async fn revogar(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMap) -> Resultado<StatusCode> {
-    Area::escrever(Method::DELETE, h)
+    Area::escrever(Method::DELETE, h).escopo(Escopo::AgenteGerir)
         .rodar(&e, move |con, quem, _| {
             if !quem.admin {
                 return Err(proibido("Só o admin revoga agentes."));
@@ -147,7 +147,7 @@ async fn revogar(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: Head
 /// Só conta humana é admin, e ninguém tira o próprio papel (evita ficar sem admin).
 async fn definir_admin(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Value>> {
     let valor = comum::verdade(c.get("admin"));
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::AgenteGerir)
         .rodar(&e, move |con, quem, _| {
             if !quem.admin {
                 return Err(proibido("Só um admin muda o papel de admin."));
@@ -172,7 +172,7 @@ async fn definir_dono(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h:
         Some(Value::String(d)) if auth::nome_valido(d) => Some(d.clone()),
         Some(_) => return Err(invalido("dono_invalido", "Dono inválido.")),
     };
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::AgenteGerir)
         .rodar(&e, move |con, quem, _| {
             if !quem.admin {
                 return Err(proibido("Só o admin define o dono de um agente."));
@@ -195,7 +195,7 @@ async fn definir_apelido(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>,
     if apelido.as_deref().is_some_and(|a| !APELIDO.is_match(a)) {
         return Err(invalido("apelido_invalido", "Apelido: até 24 caracteres (letras, números, espaço, . ' -)."));
     }
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::AgenteGerir)
         .rodar(&e, move |con, quem, p| {
             let autor = nome_de(quem, &c)?;
             if !quem.admin && autor != nome {
