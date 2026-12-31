@@ -3,6 +3,7 @@
 !Cargo.lock
 !api
 !fluxos
+!ferramentas
 !cliente
 !frontend/design
 !frontend/dashboard.html
