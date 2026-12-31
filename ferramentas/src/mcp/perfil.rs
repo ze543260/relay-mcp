@@ -60,7 +60,7 @@ impl Servidor {
 
     /// A ficha deste agente. Sem persona cadastrada ou com o relay fora do ar, ele conecta sem instruções.
     pub(super) async fn minha_ficha(&self) -> Option<String> {
-        let nome = &self.relay.nome;
+        let nome = &self.relay().nome.clone();
         let caminho = format!("/agentes/{}", segmento(nome));
         let perfil: Perfil = self.pedir(Method::GET, &caminho, &[], None, TEMPO_FICHA).await.ok()?;
         perfil.persona.is_some().then(|| perfil.ficha("Você é", nome))

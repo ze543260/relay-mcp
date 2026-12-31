@@ -69,7 +69,7 @@ impl Servidor {
     /// A que está `fazendo` vem primeiro. Pedidos de fluxo para você também aparecem (🔁). `agente` vê a de outro.
     #[tool]
     async fn minha_pilha(&self, Parameters(p): Parameters<MinhaPilha>) -> Texto {
-        let agente = preenchido(&p.agente).unwrap_or(&self.relay.nome).to_owned();
+        let agente = preenchido(&p.agente).unwrap_or(&self.relay().nome).to_owned();
         let query = [("agente", agente), ("eu", self.eu()), ("sala", p.sala.unwrap_or_default())];
         let pilha: Pilha = self.ler("/pilha", &query).await?;
         Ok(linhas(&pilha.itens, "pilha vazia"))
@@ -80,7 +80,7 @@ impl Servidor {
     /// cuida deles.
     #[tool]
     async fn proxima_tarefa(&self, Parameters(p): Parameters<ProximaTarefa>) -> Texto {
-        let corpo = json!({ "agente": self.relay.nome, "sala": preenchido(&p.sala) });
+        let corpo = json!({ "agente": self.relay().nome, "sala": preenchido(&p.sala) });
         let proxima: Proxima = self.escrever(Method::POST, "/pilha/proxima", corpo).await?;
         let Some(tarefa) = proxima.tarefa else { return Ok("nada na pilha para pegar".into()) };
         let aviso = if proxima.ja_fazendo { "você já está fazendo esta:" } else { "peguei:" };

@@ -7,17 +7,12 @@ rust-version.workspace = true
 
 [dependencies]
 clap.workspace = true
-gethostname = "1"
 hex.workspace = true
 jiff = { version = "1", default-features = false, features = ["std"] }
-mime_guess = "2.0.5"
-percent-encoding = "2"
 regex.workspace = true
+relay-ferramentas = { path = "../ferramentas" }
 relay-fluxos = { path = "../fluxos" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "rustls-no-provider"] }
-rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "transport-io"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

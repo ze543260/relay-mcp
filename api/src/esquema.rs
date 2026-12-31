@@ -94,6 +94,24 @@ const MIGRACOES: &[Migracao] = &[
                 antes TEXT, depois TEXT, quando REAL NOT NULL, desfeito REAL);
               CREATE INDEX IF NOT EXISTS execucao_passo_exec ON execucao_passo(execucao_id, id);",
     },
+    Migracao {
+        id: 7,
+        nome: "oauth para clientes mcp",
+        // docs/PLANO-SIGILO.md, seção 6. Clientes públicos (PKCE, sem segredo); códigos e tokens só como sha256. Cada
+        // autorização vira um agente com dono (`agente`), e o token corta o que esse agente pode: escopos, espaços e nível.
+        sql: "CREATE TABLE IF NOT EXISTS oauth_cliente (
+                id TEXT PRIMARY KEY, nome TEXT NOT NULL, redirecionamentos TEXT NOT NULL, criado REAL NOT NULL, ip TEXT);
+              CREATE TABLE IF NOT EXISTS oauth_codigo (
+                hash TEXT PRIMARY KEY, cliente TEXT NOT NULL, pessoa TEXT NOT NULL, agente TEXT NOT NULL,
+                redirecionamento TEXT NOT NULL, desafio TEXT NOT NULL, escopos TEXT NOT NULL, espacos TEXT NOT NULL,
+                nivel_max INTEGER NOT NULL, expira REAL NOT NULL);
+              CREATE TABLE IF NOT EXISTS oauth_token (
+                hash TEXT PRIMARY KEY, tipo TEXT NOT NULL, familia TEXT NOT NULL, cliente TEXT NOT NULL,
+                agente TEXT NOT NULL, escopos TEXT NOT NULL, espacos TEXT NOT NULL, nivel_max INTEGER NOT NULL,
+                criado REAL NOT NULL, expira REAL NOT NULL, usado REAL, revogado REAL);
+              CREATE INDEX IF NOT EXISTS oauth_token_familia ON oauth_token(familia);
+              CREATE INDEX IF NOT EXISTS oauth_token_agente ON oauth_token(agente);",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.
