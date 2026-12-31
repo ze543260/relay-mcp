@@ -17,7 +17,7 @@ use rusqlite::{params, Connection, OptionalExtension, Params, Row, Transaction, 
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::acesso::{self, Perfil};
+use crate::acesso::{self, Escopo, Perfil};
 use crate::auth::{self, Quem};
 use crate::erro::{ErroHttp, Resultado};
 use crate::{presenca, textos, Estado};
@@ -417,15 +417,23 @@ pub struct Area {
     salas: Vec<Onde>,
     grava: bool,
     escreve_na_sala: bool,
+    /// Escopo que o token precisa ter. `None`: área sem escopo próprio, que token restrito não usa.
+    escopo: Option<Escopo>,
 }
 
 impl Area {
     pub fn ler(headers: HeaderMap) -> Self {
-        Self { headers, metodo: Method::GET, salas: Vec::new(), grava: false, escreve_na_sala: false }
+        Self { headers, metodo: Method::GET, salas: Vec::new(), grava: false, escreve_na_sala: false, escopo: None }
     }
 
     pub fn escrever(metodo: Method, headers: HeaderMap) -> Self {
-        Self { headers, metodo, salas: Vec::new(), grava: true, escreve_na_sala: true }
+        Self { headers, metodo, salas: Vec::new(), grava: true, escreve_na_sala: true, escopo: None }
+    }
+
+    /// Escopo que o token precisa ter (docs/PLANO-SIGILO.md, seção 3).
+    pub fn escopo(mut self, e: Escopo) -> Self {
+        self.escopo = Some(e);
+        self
     }
 
     /// Sala do pedido, já validada.
@@ -457,14 +465,18 @@ impl Area {
         T: Send + 'static,
         F: FnOnce(&Transaction, &Quem, &Perfil) -> Resultado<T> + Send + 'static,
     {
-        let Self { headers, metodo, salas, grava, escreve_na_sala } = self;
+        let Self { headers, metodo, salas, grava, escreve_na_sala, escopo } = self;
         let escreve = metodo != Method::GET;
         let mestre = estado.token_mestre.clone();
         let (saida, mudou) = no_banco(estado, move |con| {
             let quem = auth::identificar(con, &headers, &metodo, &mestre)?;
             let p = Perfil::carregar(con, &quem)?;
-            if p.restrito() {
-                return Err(erro(StatusCode::FORBIDDEN, "escopo_insuficiente", "Token com escopo restrito só usa mensagens e canais."));
+            match escopo {
+                Some(e) => p.exigir(e)?,
+                None if p.restrito() => {
+                    return Err(erro(StatusCode::FORBIDDEN, "escopo_insuficiente", "Esta área não aceita token de escopo restrito."));
+                }
+                None => {}
             }
             if !grava {
                 // Leitura: a presença grava antes, fora da transação, para esta não precisar da trava de escrita.

@@ -21,6 +21,7 @@ use rusqlite::{params, params_from_iter, Connection, Row};
 use serde_json::{json, Map, Value};
 
 use crate::auth::{self, Quem};
+use crate::acesso::Escopo;
 use crate::comum::{
     self, agora, coluna, conflito, erro, erro_db, executar, invalido, iso, linhas, mensagem_sistema, nao_encontrado, nome_de, ou_nada,
     proibido, registrar_atividade, registrar_evento, uma, Area, Consulta, Corpo, Rota, LIMITE_PAGINA,
@@ -64,7 +65,7 @@ fn recusado(e: ErroFluxo) -> ErroHttp {
 /// Última versão de cada fluxo da sala.
 async fn catalogo(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::FluxoLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let sql = "SELECT nome, versao, sha256, descricao, pior_caso, publicado_por, criado FROM fluxo f WHERE sala=? \
@@ -82,7 +83,7 @@ async fn catalogo(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Re
 async fn ver(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
     let versao = q.inteiro("versao")?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::FluxoLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let versoes: Vec<i64> =
@@ -112,7 +113,7 @@ async fn publicar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo<CO
     let conteudo = relay_fluxos::canonico(&fluxo.doc);
     comum::sem_credencial(&conteudo, "O fluxo parece conter uma credencial. Segredo nunca vem do relay.")?;
     let layout = ou_nada(doc.get("layout")).map(Value::to_string);
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::FluxoPedir)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let autor = nome_de(quem, &c)?;
@@ -373,7 +374,7 @@ impl Novo {
 /// O executor do `agente` decide se roda; aqui só se confere o básico.
 async fn pedir(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<(StatusCode, Json<Value>)> {
     let novo = Novo::ler(&c, comum::sala_do_corpo(&c)?, comum::texto(ou_nada(c.get("agente"))))?;
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::FluxoPedir)
         .sala(&novo.sala.clone())
         .rodar(&e, move |con, quem, _| Ok((StatusCode::CREATED, Json(novo.gravar(con, &nome_de(quem, &c)?, None)?))))
         .await
@@ -382,7 +383,7 @@ async fn pedir(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> R
 /// Roda uma tarefa que já existe por um fluxo (PLANO-PILHA, 5.3): o pedido nasce ligado a ela.
 async fn pedir_pela_tarefa(State(e): State<Arc<Estado>>, Rota(tid): Rota<i64>, h: HeaderMap, Corpo(c): Corpo)
     -> Resultado<(StatusCode, Json<Value>)> {
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::FluxoPedir)
         .de(SALA_DA_TAREFA, tid)
         .rodar(&e, move |con, quem, _| {
             let sql = "SELECT sala, responsavel, status, pedido_id FROM tarefa WHERE id=?";
@@ -414,7 +415,7 @@ async fn pedidos(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Res
         }
     }
     let ordem = if q.get("ordem") == Some("pilha") { format!("{}, p.id", ordem_da_pilha()) } else { "p.id".to_owned() };
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::FluxoLer)
         .que_grava()
         .rodar(&e, move |con, quem, _| {
             expirar_pedidos(con)?;
@@ -432,7 +433,7 @@ async fn pedidos(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Res
 }
 
 async fn pedido_ver(State(e): State<Arc<Estado>>, Rota(pid): Rota<i64>, h: HeaderMap) -> Resultado<Json<Value>> {
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::FluxoLer)
         .que_grava()
         .de(SALA_DO_PEDIDO, pid)
         .rodar(&e, move |con, quem, _| {
@@ -462,7 +463,7 @@ async fn pedido_mudar(State(e): State<Arc<Estado>>, Rota(pid): Rota<i64>, h: Hea
     }
     let tudo = format!("{}{motivo}", resultado.as_deref().unwrap_or(""));
     comum::sem_credencial(&tudo, "O resultado parece conter uma credencial. Não foi salvo.")?;
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::FluxoPedir)
         .de(SALA_DO_PEDIDO, pid)
         .rodar(&e, move |con, quem, _| {
             expirar_pedidos(con)?;

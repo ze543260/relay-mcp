@@ -15,7 +15,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params, params_from_iter, Connection};
 use serde_json::{json, Map, Value};
 
-use crate::acesso::{self, Perfil};
+use crate::acesso::{self, Perfil, Escopo};
 use crate::auth::{self, Quem};
 use crate::comum::{
     self, agora, coluna, conflito, erro_db, executar, invalido, iso, linhas, marcas, nao_encontrado, ou_nada, proibido, uma, Area,
@@ -120,7 +120,7 @@ async fn ver(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resulta
     let agente = q.texto("agente").unwrap_or_default();
     agente_valido(&agente)?;
     let sala = q.texto("sala");
-    da_sala(Area::ler(h).que_grava(), sala.as_deref())?
+    da_sala(Area::ler(h).escopo(Escopo::TarefaLer).que_grava(), sala.as_deref())?
         .rodar(&e, move |con, _, p| {
             expirar_pedidos(con)?;
             let itens = itens_da_pilha(con, &agente, sala.as_deref(), Some(p))?;
@@ -131,7 +131,7 @@ async fn ver(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resulta
 
 async fn mover(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Value>> {
     let tid = comum::inteiro(c.get("tarefa")).ok_or_else(|| invalido("tarefa_invalida", "`tarefa`: id da tarefa."))?;
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::TarefaEscrever)
         .de(SALA_DA_TAREFA, tid)
         .rodar(&e, move |con, quem, _| {
             let sql = "SELECT responsavel, status, sala, pilha FROM tarefa WHERE id=?";
@@ -179,7 +179,7 @@ async fn mover(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> R
 
 async fn proxima(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Value>> {
     let sala = ou_nada(c.get("sala")).map(|s| comum::texto(Some(s)));
-    da_sala(Area::escrever(Method::POST, h).sala_so_filtra(), sala.as_deref())?
+    da_sala(Area::escrever(Method::POST, h).escopo(Escopo::TarefaEscrever).sala_so_filtra(), sala.as_deref())?
         .rodar(&e, move |con, quem, p| {
             let agente = ou_nada(c.get("agente")).map(|a| comum::texto(Some(a))).or(quem.nome.clone()).unwrap_or_default();
             agente_valido(&agente)?;

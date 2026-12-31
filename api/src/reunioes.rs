@@ -19,6 +19,7 @@ use serde_json::{json, Map, Value};
 
 use crate::acesso;
 use crate::auth;
+use crate::acesso::Escopo;
 use crate::comum::{
     self, agora, conflito, erro, executar, invalido, iso, iso_ou_nulo, linhas, mensagem_sistema, nao_encontrado, nome_da_query, nome_de,
     ou_nada, proibido, registrar_evento, uma, Area, Consulta, Corpo, Rota,
@@ -152,7 +153,7 @@ pub fn reuniao(con: &Connection, rid: i64) -> Resultado<Reuniao> {
 
 async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::Reuniao)
         .que_grava()
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
@@ -165,7 +166,7 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
 }
 
 async fn ver(State(e): State<Arc<Estado>>, Rota(rid): Rota<i64>, h: HeaderMap) -> Resultado<Json<Value>> {
-    Area::ler(h).que_grava().de(SALA_DA_REUNIAO, rid).rodar(&e, move |con, _, _| Ok(Json(reuniao(con, rid)?.json()))).await
+    Area::ler(h).escopo(Escopo::Reuniao).que_grava().de(SALA_DA_REUNIAO, rid).rodar(&e, move |con, _, _| Ok(Json(reuniao(con, rid)?.json()))).await
 }
 
 /// Itens de texto de uma lista do corpo, sem os vazios.
@@ -201,7 +202,7 @@ async fn criar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> R
     if sala.rsplit_once('.').is_some_and(|(_, fim)| fim.starts_with("reuniao-")) {
         return Err(invalido("sala_invalida", "Abra a reunião na sala principal, não no canal de outra reunião."));
     }
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::Reuniao)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let por = nome_de(quem, &c)?;
@@ -257,7 +258,7 @@ async fn vez(State(e): State<Arc<Estado>>, Rota(rid): Rota<i64>, h: HeaderMap, q
     let limite = Instant::now() + Duration::from_secs_f64(espera);
     let mut rx = e.tempo_real.assinar();
     rx.borrow_and_update();
-    let (eu, mut r) = Area::ler(h)
+    let (eu, mut r) = Area::ler(h).escopo(Escopo::Reuniao)
         .que_grava()
         .de(SALA_DA_REUNIAO, rid)
         .rodar(&e, move |con, quem, _| Ok((nome_da_query(quem, &q)?, reuniao(con, rid)?)))
@@ -298,7 +299,7 @@ async fn vez(State(e): State<Arc<Estado>>, Rota(rid): Rota<i64>, h: HeaderMap, q
 }
 
 async fn passar(State(e): State<Arc<Estado>>, Rota(rid): Rota<i64>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Value>> {
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::Reuniao)
         .de(SALA_DA_REUNIAO, rid)
         .rodar(&e, move |con, quem, _| {
             let eu = nome_de(quem, &c)?;
@@ -366,7 +367,7 @@ async fn encerrar(State(e): State<Arc<Estado>>, Rota(rid): Rota<i64>, h: HeaderM
         .filter_map(Value::as_object)
         .map(Campos::ler)
         .collect::<Resultado<_>>()?;
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::Reuniao)
         .de(SALA_DA_REUNIAO, rid)
         .rodar(&e, move |con, quem, _| {
             let eu = nome_de(quem, &c)?;

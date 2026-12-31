@@ -19,6 +19,21 @@ pub enum Escopo {
     CanalEscrever,
     CanalGerir,
     EspacoGerir,
+    TarefaLer,
+    TarefaEscrever,
+    MemoriaLer,
+    MemoriaEscrever,
+    ArtefatoLer,
+    ArtefatoEscrever,
+    ArquivoLer,
+    ArquivoEscrever,
+    FluxoLer,
+    FluxoPedir,
+    Reuniao,
+    Jira,
+    Perfil,
+    AgenteGerir,
+    ExecucaoLer,
 }
 
 impl Escopo {
@@ -28,11 +43,35 @@ impl Escopo {
             Escopo::CanalEscrever => "canal:escrever",
             Escopo::CanalGerir => "canal:gerir",
             Escopo::EspacoGerir => "espaco:gerir",
+            Escopo::TarefaLer => "tarefa:ler",
+            Escopo::TarefaEscrever => "tarefa:escrever",
+            Escopo::MemoriaLer => "memoria:ler",
+            Escopo::MemoriaEscrever => "memoria:escrever",
+            Escopo::ArtefatoLer => "artefato:ler",
+            Escopo::ArtefatoEscrever => "artefato:escrever",
+            Escopo::ArquivoLer => "arquivo:ler",
+            Escopo::ArquivoEscrever => "arquivo:escrever",
+            Escopo::FluxoLer => "fluxo:ler",
+            Escopo::FluxoPedir => "fluxo:pedir",
+            Escopo::Reuniao => "reuniao",
+            Escopo::Jira => "jira",
+            Escopo::Perfil => "perfil",
+            Escopo::AgenteGerir => "agente:gerir",
+            Escopo::ExecucaoLer => "execucao:ler",
         }
     }
 
-    pub fn todos() -> [Escopo; 4] {
-        [Escopo::CanalLer, Escopo::CanalEscrever, Escopo::CanalGerir, Escopo::EspacoGerir]
+    pub fn todos() -> [Escopo; 19] {
+        use Escopo::*;
+        [
+            CanalLer, CanalEscrever, CanalGerir, EspacoGerir, TarefaLer, TarefaEscrever, MemoriaLer, MemoriaEscrever,
+            ArtefatoLer, ArtefatoEscrever, ArquivoLer, ArquivoEscrever, FluxoLer, FluxoPedir, Reuniao, Jira, Perfil,
+            AgenteGerir, ExecucaoLer,
+        ]
+    }
+
+    pub fn do_nome(nome: &str) -> Option<Escopo> {
+        Escopo::todos().into_iter().find(|e| e.nome() == nome)
     }
 }
 

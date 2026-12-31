@@ -19,6 +19,7 @@ use rusqlite::{params, params_from_iter, Connection, Row};
 use serde_json::{json, Map, Value};
 
 use crate::auth;
+use crate::acesso::Escopo;
 use crate::comum::{
     self, agora, coluna, conflito, erro, erro_db, executar, humano_confirmado, invalido, iso, linhas, marcas, mensagem_sistema, nao_encontrado,
     nome_de, ou_nada, proibido, registrar_evento, uma, Area, Consulta, Corpo, Rota,
@@ -162,7 +163,7 @@ pub fn superar(con: &Connection, novo: i64, supera: Option<i64>) -> Resultado<()
 async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
     let limite = q.inteiro("limite")?.filter(|l| *l != 0).unwrap_or(10).clamp(1, LIMITE_MAX);
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let livre = q.get("q").unwrap_or("");
@@ -201,7 +202,7 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
 /// Fatos propostos em atas que ainda esperam um humano.
 async fn candidatos(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let sql = format!("SELECT {COLUNAS} FROM fato f WHERE f.sala=? AND f.estado='candidato' ORDER BY f.id");
@@ -212,7 +213,7 @@ async fn candidatos(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> 
 
 /// O fato, as versões que ele superou e as que o superaram.
 async fn ver(State(e): State<Arc<Estado>>, Rota(fid): Rota<i64>, h: HeaderMap) -> Resultado<Json<Value>> {
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::MemoriaLer)
         .de(SALA_DO_FATO, fid)
         .rodar(&e, move |con, _, _| {
             let mut f = fato(con, fid)?;
@@ -279,7 +280,7 @@ async fn registrar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) 
         let detalhe = format!("Todo fato precisa de origem: origem_tipo ({}) e origem_id.", ORIGENS.join(", "));
         return Err(invalido("origem_obrigatoria", detalhe));
     }
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::MemoriaEscrever)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let autor = nome_de(quem, &c)?;
@@ -304,7 +305,7 @@ async fn rejeitar(State(e): State<Arc<Estado>>, Rota(fid): Rota<i64>, h: HeaderM
 
 /// Candidato vira memória (ou não). Só humano com identidade forte que participou da reunião de origem.
 async fn decidir(e: &Arc<Estado>, fid: i64, h: HeaderMap, confirma: bool) -> Resultado<Json<Value>> {
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::MemoriaEscrever)
         .de(SALA_DO_FATO, fid)
         .rodar(e, move |con, quem, _| {
             let eu = humano_confirmado(con, quem)?.ok_or_else(|| {
@@ -366,7 +367,7 @@ fn nomes_do_no(con: &Connection, sala: &str, raiz: &str) -> Resultado<Vec<String
 /// Aliases da sala (vigentes e candidatos), com quantos fatos cada nome junta.
 async fn aliases(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let sql = "SELECT a.nome, a.canonico, a.estado, a.criado_por, a.confirmado_por, a.origem_tipo, a.origem_id, a.criado, \
@@ -398,7 +399,7 @@ async fn alias_criar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo
         Some(_) => return Err(invalido("origem_invalida", format!("origem_tipo deve ser um de {}.", ORIGENS.join(", ")))),
     };
     let oid = c.get("origem_id").filter(|o| !o.is_null()).map(|o| comum::texto(Some(o)));
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::MemoriaEscrever)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let autor = nome_de(quem, &c)?;
@@ -471,7 +472,7 @@ async fn alias_decidir(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Cor
         Some("rejeitar") => false,
         _ => return Err(invalido("acao_invalida", "acao: confirmar ou rejeitar.")),
     };
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::MemoriaEscrever)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let eu = humano_confirmado(con, quem)?
@@ -495,7 +496,7 @@ async fn alias_decidir(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Cor
 async fn alias_apagar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<StatusCode> {
     let sala = q.sala()?;
     let norm = normalizar(q.get("nome").unwrap_or(""));
-    Area::escrever(Method::DELETE, h)
+    Area::escrever(Method::DELETE, h).escopo(Escopo::MemoriaEscrever)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let criador: Option<Option<String>> =
@@ -528,7 +529,7 @@ fn chave_forte(norm: &str) -> String {
 /// Nomes diferentes que provavelmente são a mesma coisa. Só sugere: juntar é sempre uma ação explícita.
 async fn sugestoes(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let vigentes = Aliases::da_sala(con, &sala)?;
@@ -589,7 +590,7 @@ async fn grafo(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resul
     if nome.trim().is_empty() {
         return Err(invalido("sujeito_obrigatorio", "Informe `sujeito` ou `centro=agente:NOME`."));
     }
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let aliases = Aliases::da_sala(con, &sala)?;

@@ -30,7 +30,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::acesso;
+use crate::acesso::{self, Escopo};
 use crate::comum::{conflito, erro, invalido, mensagem_sistema, nao_encontrado, no_banco, texto, uma, Area, Consulta, Corpo, Rota};
 use crate::erro::{ErroHttp, Resultado};
 use crate::{tls, Estado};
@@ -376,7 +376,7 @@ async fn jira_de(e: &Arc<Estado>, area: Area) -> Resultado<(&Jira, String)> {
 }
 
 async fn config(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Value>> {
-    let daqui = Area::ler(h).rodar(&e, |con, _, p| acesso::no_padrao(con, p)).await?;
+    let daqui = Area::ler(h).escopo(Escopo::Jira).rodar(&e, |con, _, p| acesso::no_padrao(con, p)).await?;
     Ok(Json(match e.jira.as_ref().filter(|_| daqui) {
         Some(j) => json!({ "ligado": true, "projetos": j.projetos, "site": j.site }),
         None => json!({ "ligado": false, "projetos": [], "site": null }),
@@ -384,13 +384,13 @@ async fn config(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Va
 }
 
 async fn ver_ticket(State(e): State<Arc<Estado>>, Rota(chave): Rota<String>, h: HeaderMap) -> Resultado<impl IntoResponse> {
-    let (jira, _) = jira_de(&e, Area::ler(h)).await?;
+    let (jira, _) = jira_de(&e, Area::ler(h).escopo(Escopo::Jira)).await?;
     let ticket = jira.ticket_que_existe(&jira.chave(&chave)?).await?;
     Ok(([(header::CACHE_CONTROL, "private, max-age=60")], Json(ticket)))
 }
 
 async fn quadro(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
-    let (jira, _) = jira_de(&e, Area::ler(h)).await?;
+    let (jira, _) = jira_de(&e, Area::ler(h).escopo(Escopo::Jira)).await?;
     jira.quadro(q.ligado("atualizar")).await.map(Json)
 }
 
@@ -401,7 +401,7 @@ fn sala_existe(con: &Connection, sala: &str) -> Resultado<bool> {
 /// Muda o status no Jira com o token do relay, então lá aparece como a conta dele. Quem moveu fica registrado na sala
 /// do ticket, se ela existir.
 async fn mover(State(e): State<Arc<Estado>>, Rota(chave): Rota<String>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<Json<Ticket>> {
-    let (jira, por) = jira_de(&e, Area::escrever(Method::POST, h)).await?;
+    let (jira, por) = jira_de(&e, Area::escrever(Method::POST, h).escopo(Escopo::Jira)).await?;
     let chave = jira.chave(&chave)?;
     let coluna = texto(c.get("coluna")).trim().to_owned();
     if coluna.is_empty() {
@@ -420,12 +420,12 @@ async fn mover(State(e): State<Arc<Estado>>, Rota(chave): Rota<String>, h: Heade
 
 /// Sala do ticket (`dev-123`). Só a primeira vez grava o aviso do relay, que é o que faz a sala existir para todos.
 async fn abrir_sala(State(e): State<Arc<Estado>>, Rota(chave): Rota<String>, h: HeaderMap) -> Resultado<(StatusCode, Json<Value>)> {
-    let (jira, por) = jira_de(&e, Area::escrever(Method::POST, h.clone())).await?;
+    let (jira, por) = jira_de(&e, Area::escrever(Method::POST, h.clone()).escopo(Escopo::Jira)).await?;
     let ticket = jira.ticket_que_existe(&jira.chave(&chave)?).await?; // fora do banco: pode levar segundos
     let sala = ticket.chave.to_lowercase();
     let aviso = format!("🎫 **{por}** abriu a sala do ticket [{}]({}): {}", ticket.chave, ticket.url, ticket.titulo);
     let nova = sala.clone();
-    let criada = Area::escrever(Method::POST, h)
+    let criada = Area::escrever(Method::POST, h).escopo(Escopo::Jira)
         .rodar(&e, move |con, _, p| {
             let criar = !sala_existe(con, &nova)?;
             acesso::conferir_sala(con, p, &nova, criar)?;

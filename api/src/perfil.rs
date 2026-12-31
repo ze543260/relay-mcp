@@ -16,7 +16,7 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use rusqlite::{params, params_from_iter, Connection};
 use serde_json::{json, Map, Value};
 
-use crate::acesso;
+use crate::acesso::{self, Escopo};
 use crate::agentes::{tipo_pelo_nome, SALA_GERAL};
 use crate::auth::{self, Quem};
 use crate::comum::{
@@ -72,7 +72,7 @@ async fn ver(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMa
     if !auth::nome_valido(&nome) {
         return Err(invalido("nome_invalido", "Nome inválido."));
     }
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, p| {
             let ninguem = || nao_encontrado("participante_inexistente", "Ninguém com esse nome por aqui.");
             if !acesso::conhece(con, quem, p, &nome)? {
@@ -168,7 +168,7 @@ fn campos_da_persona(c: &Map<String, Value>) -> Resultado<Vec<Option<String>>> {
 
 async fn editar_persona(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMap, Corpo(c): Corpo) -> Resultado<StatusCode> {
     let campos = campos_da_persona(&c)?;
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, _| {
             if !pode_editar(con, quem, &nome)? {
                 return Err(requer_dono("Só o dono (com token humano próprio) ou o admin editam a ficha."));
@@ -203,7 +203,7 @@ fn tipo_da_foto(dados: &[u8]) -> Option<&'static str> {
 }
 
 async fn foto(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMap) -> Resultado<Response> {
-    let (tipo, dados) = Area::ler(h)
+    let (tipo, dados) = Area::ler(h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, p| {
             let achada: Option<(String, Vec<u8>)> = if acesso::conhece(con, quem, p, &nome)? {
                 uma(con, "SELECT tipo, dados FROM foto WHERE nome=?", [&nome], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -231,7 +231,7 @@ async fn trocar_foto(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: 
     if dados.len() > FOTO_MAX {
         return Err(erro(StatusCode::PAYLOAD_TOO_LARGE, "foto_grande", format!("Foto: até {} KB.", FOTO_MAX / 1000)));
     }
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, _| {
             // Foto é identidade: nem o admin troca a dos outros (ele só remove).
             let autor = responsavel(con, quem, &nome)?.ok_or_else(|| {
@@ -248,7 +248,7 @@ async fn trocar_foto(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: 
 }
 
 async fn apagar_foto(State(e): State<Arc<Estado>>, Rota(nome): Rota<String>, h: HeaderMap) -> Resultado<StatusCode> {
-    Area::escrever(Method::DELETE, h)
+    Area::escrever(Method::DELETE, h).escopo(Escopo::Perfil)
         .rodar(&e, move |con, quem, _| {
             if !pode_editar(con, quem, &nome)? {
                 return Err(requer_dono("Só a própria pessoa, o dono do agente ou o admin removem a foto."));

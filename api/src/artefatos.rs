@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use rusqlite::{params, Connection, Row};
 use serde_json::{json, Map, Value};
 
+use crate::acesso::Escopo;
 use crate::comum::{
     self, agora, coluna, conflito, erro, erro_db, executar, humano_confirmado, invalido, iso, linhas, mensagem_sistema, nao_encontrado, nome_de,
     registrar_evento, uma, Area, Consulta, Corpo, Rota, LIMITE_PAGINA,
@@ -101,7 +102,7 @@ fn gravar_versao(con: &Connection, aid: i64, versao: i64, conteudo: &str, resumo
 /// Artefatos da sala, do mexido por último, com quem fez a versão atual e o resumo dela.
 async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let sala = q.sala()?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::ArtefatoLer)
         .sala(&sala)
         .rodar(&e, move |con, _, _| {
             let sql = format!(
@@ -121,7 +122,7 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
 
 async fn ver(State(e): State<Arc<Estado>>, Rota(aid): Rota<i64>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let versao = q.inteiro("versao").map_err(|_| invalido("versao_invalida", "versao deve ser inteiro."))?;
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::ArtefatoLer)
         .de(SALA_DO_ARTEFATO, aid)
         .rodar(&e, move |con, _, _| {
             let a = artefato(con, aid)?;
@@ -142,7 +143,7 @@ async fn ver(State(e): State<Arc<Estado>>, Rota(aid): Rota<i64>, h: HeaderMap, q
 }
 
 async fn versoes(State(e): State<Arc<Estado>>, Rota(aid): Rota<i64>, h: HeaderMap) -> Resultado<Json<Value>> {
-    Area::ler(h)
+    Area::ler(h).escopo(Escopo::ArtefatoLer)
         .de(SALA_DO_ARTEFATO, aid)
         .rodar(&e, move |con, _, _| {
             artefato(con, aid)?;
@@ -167,7 +168,7 @@ async fn criar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo<CORPO
         return Err(invalido("tipo_invalido", format!("Tipo: {}.", TIPOS.map(|(t, _)| t).join(", "))));
     };
     let (conteudo, resumo) = conteudo(&c)?;
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::ArtefatoEscrever)
         .sala(&sala)
         .rodar(&e, move |con, quem, _| {
             let autor = nome_de(quem, &c)?;
@@ -191,7 +192,7 @@ async fn atualizar(State(e): State<Arc<Estado>>, Rota(aid): Rota<i64>, h: Header
     let (conteudo, resumo) = conteudo(&c)?;
     let base = comum::inteiro(c.get("base"))
         .ok_or_else(|| invalido("base_obrigatoria", "Mande `base`: a versão que você leu antes de editar."))?;
-    Area::escrever(Method::PUT, h)
+    Area::escrever(Method::PUT, h).escopo(Escopo::ArtefatoEscrever)
         .de(SALA_DO_ARTEFATO, aid)
         .rodar(&e, move |con, quem, _| {
             let autor = nome_de(quem, &c)?;
@@ -227,7 +228,7 @@ async fn arquivar(State(e): State<Arc<Estado>>, Rota(aid): Rota<i64>, h: HeaderM
 }
 
 async fn decidir(e: &Arc<Estado>, aid: i64, h: HeaderMap, aprova: bool) -> Resultado<Json<Value>> {
-    Area::escrever(Method::POST, h)
+    Area::escrever(Method::POST, h).escopo(Escopo::ArtefatoEscrever)
         .de(SALA_DO_ARTEFATO, aid)
         .rodar(e, move |con, quem, _| {
             let eu = humano_confirmado(con, quem)?.ok_or_else(|| {

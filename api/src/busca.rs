@@ -11,7 +11,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection, Row};
 use serde_json::{json, Value};
 
-use crate::acesso::{filtro_legiveis, filtro_pessoas};
+use crate::acesso::{filtro_legiveis, filtro_pessoas, Escopo};
 use crate::comum::{self, coluna, eu_de, invalido, iso, linhas, Area, Consulta};
 use crate::erro::Resultado;
 use crate::mensagens::filtro_visiveis;
@@ -77,7 +77,7 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     }
     let limite = q.inteiro("limite")?.unwrap_or(LIMITE_PADRAO).clamp(1, LIMITE_MAX);
     let sala = q.texto("sala");
-    let mut area = Area::ler(h);
+    let mut area = Area::ler(h).escopo(Escopo::CanalLer);
     if let Some(s) = &sala {
         comum::validar_sala(s)?;
         area = area.sala(s);
