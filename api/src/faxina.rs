@@ -19,6 +19,7 @@ fn passar(con: &Connection, retencao_dias: f64) -> Resultado<Vec<String>> {
     executar(con, "DELETE FROM sessao WHERE expira<?", [t])?;
     executar(con, "DELETE FROM evento WHERE quando<?", [t - DIA_S])?;
     crate::execucoes::faxina(con)?;
+    crate::oauth::faxina(con)?;
     let mut anexos = tirar_anexos(con, "msg_id IS NULL AND criado<?", &[(t - DIA_S).into()])?;
     if retencao_dias > 0.0 {
         let limite = t - retencao_dias * DIA_S;

@@ -22,6 +22,18 @@ pub struct Quem {
     pub via_cookie: bool,
     /// Token mestre (ou sessão aberta com ele): identidade fraca, o cliente diz quem é.
     pub mestre: bool,
+    /// Token de acesso OAuth (`rlo_…`): corta o que o agente pode (acesso::Perfil::carregar).
+    pub oauth: Option<Box<TokenOauth>>,
+}
+
+/// O que um token OAuth carrega além do agente: o que a pessoa escolheu na tela de consentimento.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenOauth {
+    pub cliente: String,
+    pub cliente_nome: String,
+    pub escopos: Vec<String>,
+    pub espacos: Vec<String>,
+    pub nivel_max: i64,
 }
 
 impl Quem {
@@ -89,7 +101,10 @@ pub fn identificar(con: &Connection, headers: &HeaderMap, metodo: &Method, mestr
     if let Some(token) = auth.strip_prefix("Bearer ") {
         let token = token.trim();
         if !mestre.is_empty() && bool::from(token.as_bytes().ct_eq(mestre.as_bytes())) {
-            return Ok(Quem { nome: None, admin: true, via_cookie: false, mestre: true });
+            return Ok(Quem { nome: None, admin: true, via_cookie: false, mestre: true, oauth: None });
+        }
+        if token.starts_with("rlo_") {
+            return identificar_oauth(con, token);
         }
         let linha: Option<(String, i64)> = con
             .query_row(
@@ -100,7 +115,7 @@ pub fn identificar(con: &Connection, headers: &HeaderMap, metodo: &Method, mestr
             .optional()
             .map_err(erro_db)?;
         return match linha {
-            Some((nome, admin)) => Ok(Quem { nome: Some(nome), admin: admin != 0, via_cookie: false, mestre: false }),
+            Some((nome, admin)) => Ok(Quem { nome: Some(nome), admin: admin != 0, via_cookie: false, mestre: false, oauth: None }),
             None => Err(ErroHttp::novo(StatusCode::UNAUTHORIZED, "token_invalido", "Token inválido ou revogado.")),
         };
     }
@@ -120,18 +135,39 @@ pub fn identificar(con: &Connection, headers: &HeaderMap, metodo: &Method, mestr
             return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "csrf", "Header X-Relay ausente."));
         }
         if admin_sessao != 0 {
-            return Ok(Quem { nome: Some(nome), admin: true, via_cookie: true, mestre: true });
+            return Ok(Quem { nome: Some(nome), admin: true, via_cookie: true, mestre: true, oauth: None });
         }
         let papel: Option<i64> = con
             .query_row("SELECT admin FROM agente WHERE nome=? AND revogado IS NULL", [&nome], |r| r.get(0))
             .optional()
             .map_err(erro_db)?;
-        return Ok(Quem { nome: Some(nome), admin: papel.unwrap_or(0) != 0, via_cookie: true, mestre: false });
+        return Ok(Quem { nome: Some(nome), admin: papel.unwrap_or(0) != 0, via_cookie: true, mestre: false, oauth: None });
     }
     if mestre.is_empty() {
-        return Ok(Quem { nome: None, admin: true, via_cookie: false, mestre: true }); // modo local sem token
+        return Ok(Quem { nome: None, admin: true, via_cookie: false, mestre: true, oauth: None }); // modo local sem token
     }
     Err(ErroHttp::novo(StatusCode::UNAUTHORIZED, "token_invalido", "Envie Authorization: Bearer <token>."))
+}
+
+/// Token de acesso OAuth: vale 1 h; o agente dele não pode estar revogado. Nunca é admin.
+fn identificar_oauth(con: &Connection, token: &str) -> Resultado<Quem> {
+    let linha: Option<(String, String, String, String, String, i64)> = con
+        .query_row(
+            "SELECT t.agente, t.cliente, COALESCE(c.nome, t.cliente), t.escopos, t.espacos, t.nivel_max
+               FROM oauth_token t JOIN agente a ON a.nome=t.agente AND a.revogado IS NULL
+               LEFT JOIN oauth_cliente c ON c.id=t.cliente
+              WHERE t.hash=? AND t.tipo='acesso' AND t.revogado IS NULL AND t.expira>?",
+            rusqlite::params![hash_token(token), agora()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        )
+        .optional()
+        .map_err(erro_db)?;
+    let Some((agente, cliente, cliente_nome, escopos, espacos, nivel_max)) = linha else {
+        return Err(ErroHttp::novo(StatusCode::UNAUTHORIZED, "token_invalido", "Token inválido, vencido ou revogado."));
+    };
+    let lista = |j: &str| serde_json::from_str::<Vec<String>>(j).unwrap_or_default();
+    let oauth = TokenOauth { cliente, cliente_nome, escopos: lista(&escopos), espacos: lista(&espacos), nivel_max };
+    Ok(Quem { nome: Some(agente), admin: false, via_cookie: false, mestre: false, oauth: Some(Box::new(oauth)) })
 }
 
 #[cfg(test)]

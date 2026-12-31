@@ -149,7 +149,21 @@ impl Perfil {
                 },
             }
         };
-        Ok(base(escopos, lista_json(espacos)))
+        let espacos = lista_json(espacos);
+        // Token OAuth: só o que a pessoa escolheu no consentimento, e nunca além do que o agente já pode.
+        let Some(t) = &quem.oauth else { return Ok(base(escopos, espacos)) };
+        let do_token: HashSet<String> = t.escopos.iter().cloned().collect();
+        let escopos = Some(match escopos {
+            Some(do_agente) => do_agente.intersection(&do_token).cloned().collect(),
+            None => do_token,
+        });
+        let espacos = Some(match espacos {
+            Some(do_agente) => do_agente.into_iter().filter(|e| t.espacos.contains(e)).collect(),
+            None => t.espacos.iter().cloned().collect(),
+        });
+        let mut p = base(escopos, espacos);
+        p.nivel_max = Some(p.nivel_max.map_or(t.nivel_max, |n| n.min(t.nivel_max)));
+        Ok(p)
     }
 
     /// Teto vindo do token (`NIVEL_MAX` se não houver).
@@ -586,7 +600,7 @@ mod testes {
     use crate::esquema::testes::migrado;
 
     fn quem(nome: &str) -> Quem {
-        Quem { nome: Some(nome.into()), admin: false, via_cookie: false, mestre: false }
+        Quem { nome: Some(nome.into()), admin: false, via_cookie: false, mestre: false, oauth: None }
     }
 
     fn perfil(con: &Connection, nome: &str) -> Perfil {
@@ -647,7 +661,7 @@ mod testes {
     fn mestre_le_tudo_inclusive_privado() {
         let con = migrado();
         con.execute("UPDATE canal SET tipo='privado' WHERE nome='front'", []).unwrap();
-        let m = Perfil::carregar(&con, &Quem { nome: None, admin: true, via_cookie: false, mestre: true }).unwrap();
+        let m = Perfil::carregar(&con, &Quem { nome: None, admin: true, via_cookie: false, mestre: true, oauth: None }).unwrap();
         assert_eq!(acesso_canal(&con, &m, "front").unwrap(), Acesso::Escrever);
         assert_eq!(canais_legiveis(&con, &m, None).unwrap().len(), 4);
     }
@@ -684,7 +698,7 @@ mod testes {
     fn sessao_de_navegador_ignora_escopos_do_agente() {
         let con = migrado();
         con.execute("UPDATE agente SET escopos='[]' WHERE nome='joao'", []).unwrap();
-        let p = Perfil::carregar(&con, &Quem { nome: Some("joao".into()), admin: false, via_cookie: true, mestre: false })
+        let p = Perfil::carregar(&con, &Quem { nome: Some("joao".into()), admin: false, via_cookie: true, mestre: false, oauth: None })
             .unwrap();
         assert!(!p.restrito());
         assert_eq!(acesso_canal(&con, &p, "geral").unwrap(), Acesso::Escrever);

@@ -18,6 +18,8 @@ import { useEditarPerfil, useGrafo, usePerfil, type Perfil, type Persona } from 
 import { urlFoto } from "@/features/perfil/FotoPerfil";
 import type { Fato } from "@/features/memoria/api";
 import { ExecucoesDoAgente } from "@/features/execucoes/Execucoes";
+import { useSessao } from "@/features/auth/sessao";
+import { AppsConectados } from "@/features/oauth/Conectar";
 import { Pilha, usePilha } from "./Pilha";
 
 const t = textos.perfil;
@@ -214,6 +216,7 @@ function FotoEditavel({ perfil: p, ia }: { perfil: Perfil; ia: boolean }) {
 /** Perfil de um participante: identidade, ficha de persona, trabalho, memória e (pro dono) acesso. */
 export default function PainelPerfil({ nome, sala, admin, fechar }: { nome: string | null; sala: string; admin: boolean; fechar: () => void }) {
   const { data: p, isPending, isError } = usePerfil(nome);
+  const { nome: eu } = useSessao();
   const { ia, cor } = useIdentidade(nome ?? "");
   const { data: pilha } = usePilha(nome);
   return (
@@ -250,6 +253,7 @@ export default function PainelPerfil({ nome, sala, admin, fechar }: { nome: stri
                 <Secao icone={NetworkIcon} titulo={t.memoria(p.fatos_registrados)}><MemoriaDoAgente key={p.nome} nome={p.nome} sala={sala} /></Secao>
               )}
               {p.tipo === "ia" && <ExecucoesDoAgente key={`x-${p.nome}`} agente={p.nome} />}
+              {p.tipo !== "ia" && p.nome === eu && <AppsConectados />}
               {p.acesso && <Secao icone={KeyRoundIcon} titulo={t.acesso}><Acesso perfil={p} admin={admin} /></Secao>}
             </div>
           </>

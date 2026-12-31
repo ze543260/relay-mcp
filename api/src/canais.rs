@@ -958,7 +958,7 @@ mod testes {
     use crate::esquema::testes::migrado;
 
     fn quem(nome: &str, admin: bool) -> Quem {
-        Quem { nome: Some(nome.into()), admin, via_cookie: false, mestre: false }
+        Quem { nome: Some(nome.into()), admin, via_cookie: false, mestre: false, oauth: None }
     }
 
     fn perfil(con: &Connection, nome: &str) -> Perfil {
