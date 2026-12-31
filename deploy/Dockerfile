@@ -36,6 +36,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,targe
 FROM debian:trixie-slim
 COPY --from=servidor /usr/local/bin/relay-api /usr/local/bin/
 COPY --from=web /web /web
+# O /mcp usa o cliente HTTP do relay-ferramentas (o mesmo do `relay`), que carrega as CAs do sistema ao nascer.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 # Dono do banco e dos anexos. Um volume novo em /dados já nasce com ele.
 RUN mkdir /dados && chown 1000:1000 /dados
 USER 1000:1000
