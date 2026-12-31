@@ -32,6 +32,7 @@ mod pilha;
 mod presenca;
 mod reunioes;
 mod sessao;
+mod sigilo;
 mod status;
 mod tarefas;
 mod tempo_real;
@@ -228,6 +229,7 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
         .merge(reunioes::rotas())
         .merge(status::rotas())
         .merge(tarefas::rotas())
+        .merge(sigilo::rotas())
         .layer(prazo(15));
     // Long-poll (até 300 s), SSE (até 30 min) e anexos (o tempo depende da rede de quem pede) não têm teto.
     let demoradas = mensagens::rotas().merge(reunioes::rota_de_espera()).merge(arquivos::rotas_de_conteudo());

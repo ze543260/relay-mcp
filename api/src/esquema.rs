@@ -67,6 +67,18 @@ const MIGRACOES: &[Migracao] = &[
                  WHERE a.revogado IS NULL AND EXISTS (SELECT 1 FROM espaco WHERE id='equipe')
                    AND NOT EXISTS (SELECT 1 FROM espaco_membro m WHERE m.nome = a.nome);",
     },
+    Migracao {
+        id: 5,
+        nome: "niveis de sigilo",
+        // docs/PLANO-SIGILO.md, seção 4. Os padrões mantêm o acesso de antes: canal 1, habilitação NULL (= 3 para membro
+        // e admin, 1 para convidado), item NULL (= herda do canal).
+        sql: "ALTER TABLE canal ADD COLUMN nivel INTEGER NOT NULL DEFAULT 1;
+              ALTER TABLE espaco_membro ADD COLUMN habilitacao INTEGER;
+              ALTER TABLE agente ADD COLUMN nivel_max INTEGER;
+              ALTER TABLE tarefa ADD COLUMN nivel INTEGER;
+              ALTER TABLE fato ADD COLUMN nivel INTEGER;
+              ALTER TABLE artefato ADD COLUMN nivel INTEGER;",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.

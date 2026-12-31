@@ -26,6 +26,7 @@ import type { Mensagem } from "@/shared/api/tipos";
 import { useSalas } from "@/features/salas/useSalas";
 import { raizDe } from "@/features/fios/fios";
 import { textoConexao } from "@/features/salas/SeletorEspaco";
+import { SeloNivel } from "@/features/sigilo/Nivel";
 import { gravar, ler, lerJson } from "@/shared/lib/armazenamento";
 import { textos } from "@/shared/lib/textos";
 import { rotaSala, type Aba } from "../router";
@@ -271,7 +272,10 @@ export function RotaSala() {
                   </>
                 ) : (
                   <>
-                    <h1 className="truncate text-[17px] leading-6 font-semibold md:text-lg">{titulo}</h1>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h1 className="truncate text-[17px] leading-6 font-semibold md:text-lg">{titulo}</h1>
+                      <SeloNivel nivel={canal?.nivel} />
+                    </div>
                     {legendaCelular && <p className="truncate text-[13px] text-muted-foreground md:hidden">{legendaCelular}</p>}
                     {canal?.topico && <p className="hidden truncate text-muted-foreground md:block" title={canal.topico}>{canal.topico}</p>}
                   </>

@@ -11,6 +11,8 @@ import { useAgentes } from "@/features/agentes/useAgentes";
 import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { useIdentidades } from "@/features/identidade/identidade";
 import { AbrirPerfilContexto } from "@/features/perfil/api";
+import type { Nivel } from "@/features/sigilo/api";
+import { SeloNivel } from "@/features/sigilo/Nivel";
 import { traduzirErro } from "@/shared/api/erros";
 import { avisar } from "@/shared/lib/avisar";
 import { haQuanto } from "@/shared/lib/formato";
@@ -63,6 +65,7 @@ export function Equipe({ espaco, eu }: { espaco: Espaco; eu: string }) {
         const dela = agentes.filter((a) => identidade(a.nome).dono === m.nome);
         return (
           <Grupo key={m.nome} titulo={m.nome} subtitulo={`${t.papelNoEspaco[m.papel]}${m.nome === eu ? `, ${t.voce}` : ""}`} avatar={m.nome}
+            selo={m.habilitacao != null ? <SeloNivel nivel={m.habilitacao} /> : undefined}
             acao={admin && m.nome !== eu && <Button variant="outline" className={ACAO} onClick={() => setPessoa(m)}>{t.mudarPapel}</Button>}>
             {dela.map((a) => linha(a.nome))}
           </Grupo>
@@ -83,7 +86,9 @@ export function Equipe({ espaco, eu }: { espaco: Espaco; eu: string }) {
   );
 }
 
-function Grupo({ titulo, subtitulo, avatar, acao, children }: { titulo: string; subtitulo: string; avatar?: string; acao?: ReactNode; children: ReactNode }) {
+function Grupo({ titulo, subtitulo, avatar, acao, selo, children }: {
+  titulo: string; subtitulo: string; avatar?: string; acao?: ReactNode; selo?: ReactNode; children: ReactNode;
+}) {
   const abrirPerfil = useContext(AbrirPerfilContexto);
   return (
     <section aria-label={titulo} className="rounded-xl border bg-card">
@@ -93,7 +98,7 @@ function Grupo({ titulo, subtitulo, avatar, acao, children }: { titulo: string; 
           <h2 className="truncate text-[15px] font-semibold">
             {avatar ? <button type="button" onClick={() => abrirPerfil(avatar)} className="hover:underline">{titulo}</button> : titulo}
           </h2>
-          <p className="text-muted-foreground">{subtitulo}</p>
+          <p className="flex flex-wrap items-center gap-2 text-muted-foreground">{subtitulo}{selo}</p>
         </div>
         {acao}
       </div>
@@ -159,7 +164,9 @@ function PapelDaPessoa({ espaco, m, fechar }: { espaco: Espaco; m: Membro<PapelE
   const mudar = useMudarPapel();
   const tirar = useTirarDoEspaco();
   const [papel, setPapel] = useState(m.papel);
+  const [habilitacao, setHabilitacao] = useState<Nivel | null>(m.habilitacao ?? null);
   const [tirando, setTirando] = useState(false);
+  const mudou = papel !== m.papel || habilitacao !== (m.habilitacao ?? null);
   return (
     <Dialog open onOpenChange={(a) => { if (!a) fechar(); }}>
       <DialogContent>
@@ -170,10 +177,20 @@ function PapelDaPessoa({ espaco, m, fechar }: { espaco: Espaco; m: Membro<PapelE
         <NativeSelect aria-label={te.papel} value={papel} onChange={(e) => setPapel(e.target.value as PapelEspaco)} className="w-full [&>select]:h-11 md:[&>select]:h-10">
           {PAPEIS.map((p) => <option key={p} value={p}>{te.papeis[p]}</option>)}
         </NativeSelect>
+        <div className="grid gap-1.5">
+          <p className="text-sm font-medium">{textos.sigilo.habilitacao}</p>
+          <NativeSelect aria-label={textos.sigilo.habilitacao} value={habilitacao === null ? "" : String(habilitacao)}
+            onChange={(e) => setHabilitacao(e.target.value === "" ? null : (Number(e.target.value) as Nivel))}
+            className="w-full [&>select]:h-11 md:[&>select]:h-10">
+            <option value="">{textos.sigilo.habilitacaoPadrao(textos.sigilo.nomes[papel === "convidado" ? 1 : 3])}</option>
+            {([0, 1, 2, 3] as const).map((n) => <option key={n} value={n}>{textos.sigilo.nomes[n]}</option>)}
+          </NativeSelect>
+          <p className="text-xs text-muted-foreground">{textos.sigilo.habilitacaoAjuda}</p>
+        </div>
         <DialogFooter className="sm:justify-between">
           <Button variant="ghost" className="text-destructive" onClick={() => setTirando(true)}>{te.tirarDoEspaco}</Button>
-          <Button disabled={papel === m.papel || mudar.isPending}
-            onClick={() => mudar.mutate({ espaco: espaco.id, nome: m.nome, papel }, { onSuccess: fechar, onError: falhou })}>{t.salvar}</Button>
+          <Button disabled={!mudou || mudar.isPending}
+            onClick={() => mudar.mutate({ espaco: espaco.id, nome: m.nome, papel, habilitacao }, { onSuccess: fechar, onError: falhou })}>{t.salvar}</Button>
         </DialogFooter>
         <Confirmar aberto={tirando} titulo={te.tirarTitulo(m.nome, espaco.nome)} descricao={te.tirarDescricao} acao={te.tirarDoEspaco}
           fechar={() => setTirando(false)} confirmar={() => tirar.mutate({ espaco: espaco.id, nome: m.nome }, { onSuccess: fechar, onError: falhou })} />
@@ -188,7 +205,9 @@ function PermissoesDoAgente({ espaco, nome, meu, fechar }: { espaco: Espaco; nom
   const revogar = useRevogarMeuAgente();
   const tirar = useTirarDoEspaco();
   const [acesso, setAcesso] = useState<Acesso>(acessoDe(meu?.escopos ?? null));
+  const [teto, setTeto] = useState<Nivel | null>(meu?.nivel_max ?? null);
   const [cortando, setCortando] = useState(false);
+  const mudou = meu !== undefined && (acesso !== acessoDe(meu.escopos) || teto !== (meu.nivel_max ?? null));
   return (
     <Dialog open onOpenChange={(a) => { if (!a) fechar(); }}>
       <DialogContent>
@@ -201,10 +220,22 @@ function PermissoesDoAgente({ espaco, nome, meu, fechar }: { espaco: Espaco; nom
             {(Object.keys(ACESSOS) as Acesso[]).map((a) => <option key={a} value={a}>{te.acessos[a]}</option>)}
           </NativeSelect>
         )}
+        {meu && (
+          <div className="grid gap-1.5">
+            <p className="text-sm font-medium">{textos.sigilo.teto}</p>
+            <NativeSelect aria-label={textos.sigilo.teto} value={teto === null ? "" : String(teto)}
+              onChange={(e) => setTeto(e.target.value === "" ? null : (Number(e.target.value) as Nivel))}
+              className="w-full [&>select]:h-11 md:[&>select]:h-10">
+              <option value="">{textos.sigilo.semTeto}</option>
+              {([0, 1, 2, 3] as const).map((n) => <option key={n} value={n}>{textos.sigilo.nomes[n]}</option>)}
+            </NativeSelect>
+            <p className="text-xs text-muted-foreground">{textos.sigilo.tetoAjuda}</p>
+          </div>
+        )}
         <DialogFooter className="sm:justify-between">
           <Button variant="ghost" className="text-destructive" onClick={() => setCortando(true)}>{meu ? textos.config.revogar : te.tirarDoEspaco}</Button>
-          {meu && <Button disabled={acesso === acessoDe(meu.escopos) || mudar.isPending}
-            onClick={() => mudar.mutate({ nome, acesso }, { onSuccess: fechar, onError: falhou })}>{t.salvar}</Button>}
+          {meu && <Button disabled={!mudou || mudar.isPending}
+            onClick={() => mudar.mutate({ nome, acesso, nivelMax: teto }, { onSuccess: fechar, onError: falhou })}>{t.salvar}</Button>}
         </DialogFooter>
         <Confirmar aberto={cortando} titulo={meu ? textos.config.revogarTitulo(nome) : te.tirarTitulo(nome, espaco.nome)}
           descricao={meu ? te.revogarDescricao : t.tirarAgente} acao={meu ? textos.config.revogar : te.tirarDoEspaco} fechar={() => setCortando(false)}

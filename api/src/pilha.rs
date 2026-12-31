@@ -44,7 +44,8 @@ fn itens_da_pilha(con: &Connection, agente: &str, sala: Option<&str>, quem_ve: O
     let legiveis = quem_ve.map(|p| acesso::filtro_legiveis(p, "t.sala"));
     let mut filtro = vec!["t.responsavel=?", "t.status IN ('a_fazer','fazendo','revisao')"];
     let mut args: Vec<Sql> = vec![agente.to_owned().into()];
-    if let Some((sql, a)) = &legiveis {
+    let nivel = quem_ve.map(|p| acesso::filtro_nivel_item(p, "t.sala", "t.nivel"));
+    for (sql, a) in legiveis.iter().chain(nivel.iter()) {
         filtro.push(sql.as_str());
         args.extend(a.iter().cloned().map(Sql::from));
     }
@@ -58,7 +59,7 @@ fn itens_da_pilha(con: &Connection, agente: &str, sala: Option<&str>, quem_ve: O
         ordem_da_pilha()
     );
     type Linha = (Map<String, Value>, (Value, Option<i64>));
-    let lidas: Vec<Linha> = linhas(con, &sql, params_from_iter(args), |r| Ok((tarefa_da_linha(r)?, (coluna(r, 15)?, r.get(16)?))))?;
+    let lidas: Vec<Linha> = linhas(con, &sql, params_from_iter(args), |r| Ok((tarefa_da_linha(r)?, (coluna(r, 16)?, r.get(17)?))))?;
     let (mut tarefas, extras): (Vec<_>, Vec<_>) = lidas.into_iter().unzip();
     com_extras(con, &mut tarefas)?;
 

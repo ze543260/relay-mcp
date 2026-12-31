@@ -19,7 +19,7 @@ use rusqlite::{params, params_from_iter, Connection, Row};
 use serde_json::{json, Map, Value};
 
 use crate::auth;
-use crate::acesso::Escopo;
+use crate::acesso::{self, Escopo};
 use crate::comum::{
     self, agora, coluna, conflito, erro, erro_db, executar, humano_confirmado, invalido, iso, linhas, marcas, mensagem_sistema, nao_encontrado,
     nome_de, ou_nada, proibido, registrar_evento, uma, Area, Consulta, Corpo, Rota,
@@ -41,8 +41,8 @@ const GRAFO_MAX_ARESTAS: usize = 50;
 const SUGESTOES_MAX: usize = 50;
 const ARTIGOS: [&str; 6] = ["o", "a", "os", "as", "um", "uma"];
 const COLUNAS: &str = "f.id, f.sala, f.sujeito, f.predicado, f.objeto, f.origem_tipo, f.origem_id, f.estado, f.superado_por, f.autor, \
-                       f.confirmado_por, f.criado, f.supera";
-const SALA_DO_FATO: &str = "SELECT sala FROM fato WHERE id=?";
+                       f.confirmado_por, f.criado, f.supera, f.nivel";
+const SALA_DO_FATO: &str = "SELECT sala, nivel FROM fato WHERE id=?";
 
 static SUFIXO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[-_ ](mcp|app|web|server|servidor)$").expect("regex de sufixo"));
 static SEPARADOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[-_\s]+").expect("regex de separador"));
@@ -70,7 +70,7 @@ fn fato_da_linha(r: &Row) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": coluna(r, 0)?, "sala": coluna(r, 1)?, "sujeito": coluna(r, 2)?, "predicado": coluna(r, 3)?, "objeto": coluna(r, 4)?,
         "origem": { "tipo": coluna(r, 5)?, "id": coluna(r, 6)? }, "estado": coluna(r, 7)?, "superado_por": coluna(r, 8)?,
-        "autor": coluna(r, 9)?, "confirmado_por": coluna(r, 10)?, "criado_em": iso(r.get(11)?), "supera": coluna(r, 12)?,
+        "autor": coluna(r, 9)?, "confirmado_por": coluna(r, 10)?, "criado_em": iso(r.get(11)?), "supera": coluna(r, 12)?, "nivel": coluna(r, 13)?,
     }))
 }
 
@@ -165,13 +165,14 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
     let limite = q.inteiro("limite")?.filter(|l| *l != 0).unwrap_or(10).clamp(1, LIMITE_MAX);
     Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
+        .rodar(&e, move |con, _, p| {
+            let hab = acesso::habilitacao_na_sala(con, p, &sala)?;
             let livre = q.get("q").unwrap_or("");
             let termo = consulta_fts(livre);
             if !livre.trim().is_empty() && termo.is_empty() {
                 return Ok(Json(json!([]))); // só símbolos: nada a buscar, em vez de listar tudo
             }
-            let mut filtro = vec!["f.sala=?".to_owned()];
+            let mut filtro = vec!["f.sala=?".to_owned(), format!("COALESCE(f.nivel,0) <= {hab}")];
             let mut args: Vec<Sql> = vec![sala.clone().into()];
             if !q.ligado("historico") {
                 filtro.push("f.estado='vigente'".into());
@@ -204,8 +205,11 @@ async fn candidatos(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> 
     let sala = q.sala()?;
     Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
-            let sql = format!("SELECT {COLUNAS} FROM fato f WHERE f.sala=? AND f.estado='candidato' ORDER BY f.id");
+        .rodar(&e, move |con, _, p| {
+            let hab = acesso::habilitacao_na_sala(con, p, &sala)?;
+            let sql = format!(
+                "SELECT {COLUNAS} FROM fato f WHERE f.sala=? AND f.estado='candidato' AND COALESCE(f.nivel,0) <= {hab} ORDER BY f.id"
+            );
             Ok(Json(linhas(con, &sql, [sala], fato_da_linha)?.into()))
         })
         .await
@@ -369,12 +373,15 @@ async fn aliases(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Res
     let sala = q.sala()?;
     Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
-            let sql = "SELECT a.nome, a.canonico, a.estado, a.criado_por, a.confirmado_por, a.origem_tipo, a.origem_id, a.criado, \
-                         (SELECT COUNT(*) FROM fato f WHERE f.sala=a.sala AND f.estado='vigente' \
-                             AND (f.sujeito_norm=a.nome_norm OR f.objeto_norm=a.nome_norm)) \
-                       FROM alias a WHERE a.sala=? ORDER BY a.canonico_norm, a.nome_norm";
-            let itens = linhas(con, sql, [sala], |r| {
+        .rodar(&e, move |con, _, p| {
+            let hab = acesso::habilitacao_na_sala(con, p, &sala)?;
+            let sql = format!(
+                "SELECT a.nome, a.canonico, a.estado, a.criado_por, a.confirmado_por, a.origem_tipo, a.origem_id, a.criado, \
+                   (SELECT COUNT(*) FROM fato f WHERE f.sala=a.sala AND f.estado='vigente' AND COALESCE(f.nivel,0) <= {hab} \
+                       AND (f.sujeito_norm=a.nome_norm OR f.objeto_norm=a.nome_norm)) \
+                 FROM alias a WHERE a.sala=? ORDER BY a.canonico_norm, a.nome_norm"
+            );
+            let itens = linhas(con, &sql, [sala], |r| {
                 let tipo = coluna(r, 5)?;
                 let origem = if tipo.is_null() { Value::Null } else { json!({ "tipo": tipo, "id": coluna(r, 6)? }) };
                 Ok(json!({ "nome": coluna(r, 0)?, "canonico": coluna(r, 1)?, "estado": coluna(r, 2)?, "criado_por": coluna(r, 3)?,
@@ -531,12 +538,14 @@ async fn sugestoes(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> R
     let sala = q.sala()?;
     Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
+        .rodar(&e, move |con, _, p| {
+            let hab = acesso::habilitacao_na_sala(con, p, &sala)?;
             let vigentes = Aliases::da_sala(con, &sala)?;
             let com_alias: HashSet<String> =
                 linhas(con, "SELECT nome_norm FROM alias WHERE sala=?", [&sala], |r| r.get(0))?.into_iter().collect();
-            let sql = "SELECT sujeito, sujeito_norm FROM fato WHERE sala=? AND estado='vigente' ORDER BY id";
-            let sujeitos: Vec<(String, String)> = linhas(con, sql, [&sala], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let sql =
+                format!("SELECT sujeito, sujeito_norm FROM fato WHERE sala=? AND estado='vigente' AND COALESCE(nivel,0) <= {hab} ORDER BY id");
+            let sujeitos: Vec<(String, String)> = linhas(con, &sql, [&sala], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(Json(sugerir(&sujeitos, &vigentes, &com_alias).into()))
         })
         .await
@@ -592,7 +601,8 @@ async fn grafo(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resul
     }
     Area::ler(h).escopo(Escopo::MemoriaLer)
         .sala(&sala)
-        .rodar(&e, move |con, _, _| {
+        .rodar(&e, move |con, _, p| {
+            let hab = acesso::habilitacao_na_sala(con, p, &sala)?;
             let aliases = Aliases::da_sala(con, &sala)?;
             let mut centros = BTreeSet::from([aliases.raiz(&normalizar(&nome)).to_owned()]);
             if let Some(a) = &autor {
@@ -600,9 +610,11 @@ async fn grafo(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resul
                 let apelido: Option<String> = uma(con, "SELECT apelido FROM apelido WHERE nome=?", [a], |r| r.get(0))?;
                 centros.extend(apelido.map(|n| aliases.raiz(&normalizar(&n)).to_owned()));
             }
-            let sql = "SELECT id, sujeito, predicado, objeto, sujeito_norm, objeto_norm, origem_tipo, origem_id, autor FROM fato \
-                       WHERE sala=? AND estado='vigente' ORDER BY criado DESC";
-            let fatos = linhas(con, sql, [&sala], |r| {
+            let sql = format!(
+                "SELECT id, sujeito, predicado, objeto, sujeito_norm, objeto_norm, origem_tipo, origem_id, autor FROM fato \
+                 WHERE sala=? AND estado='vigente' AND COALESCE(nivel,0) <= {hab} ORDER BY criado DESC"
+            );
+            let fatos = linhas(con, &sql, [&sala], |r| {
                 let (sujeito_norm, objeto_norm): (Option<String>, Option<String>) = (r.get(4)?, r.get(5)?);
                 Ok(FatoNoGrafo {
                     id: r.get(0)?,
