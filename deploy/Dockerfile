@@ -22,13 +22,14 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY api api
 COPY fluxos fluxos
+COPY ferramentas ferramentas
 COPY cliente cliente
 COPY frontend/design frontend/design
 COPY frontend/dashboard.html frontend/
 # As dependências ficam no cache entre um build e outro. O `touch` faz valer o que está no contexto: ao voltar uma versão,
 # o código é mais velho que o cache e o cargo acharia que não mudou nada.
 RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
-    touch api/src/main.rs fluxos/src/lib.rs \
+    touch api/src/main.rs fluxos/src/lib.rs ferramentas/src/lib.rs \
     && cargo build --release --locked -p relay-api \
     && cp target/release/relay-api /usr/local/bin/
 
