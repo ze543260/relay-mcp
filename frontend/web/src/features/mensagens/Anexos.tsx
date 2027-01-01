@@ -1,6 +1,7 @@
 import { DownloadIcon, FileArchiveIcon, FileAudioIcon, FileIcon, FileTextIcon, FileVideoIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { ehAudio, PlayerAudio } from "@/features/audio/Player";
 import { cn } from "@/lib/utils";
 import { ehImagem, tamanhoLegivel } from "@/shared/api/arquivos";
 import type { Anexo } from "@/shared/api/tipos";
@@ -43,7 +44,8 @@ function Visualizador({ anexo, aoFechar }: { anexo: Anexo; aoFechar: () => void 
 export function ListaAnexos({ anexos }: { anexos: Anexo[] }) {
   const [aberto, setAberto] = useState<Anexo | null>(null);
   const imagens = anexos.filter((a) => ehImagem(a.tipo));
-  const outros = anexos.filter((a) => !ehImagem(a.tipo));
+  const audios = anexos.filter(ehAudio);
+  const outros = anexos.filter((a) => !ehImagem(a.tipo) && !ehAudio(a));
   return (
     <div className="mt-1.5 grid gap-1.5">
       {imagens.length > 0 && (
@@ -57,6 +59,7 @@ export function ListaAnexos({ anexos }: { anexos: Anexo[] }) {
           ))}
         </div>
       )}
+      {audios.map((a) => <PlayerAudio key={a.id} anexo={a} />)}
       {outros.map((a) => (
         <a key={a.id} href={`${a.url}?baixar=1`} download={a.nome}
           className="flex max-w-80 items-center gap-3 rounded-[var(--raio-xl)] border bg-card px-3 py-2.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">

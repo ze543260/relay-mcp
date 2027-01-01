@@ -4,6 +4,8 @@ import { gravar, ler } from "@/shared/lib/armazenamento";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { BarraGravacao, BotaoMicrofone } from "@/features/audio/Gravador";
+import { useGravador } from "@/features/audio/gravador";
 import { ehImagem, subirArquivo, tamanhoLegivel } from "@/shared/api/arquivos";
 import { traduzirErro } from "@/shared/api/erros";
 import type { Anexo, Mensagem } from "@/shared/api/tipos";
@@ -72,6 +74,8 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
   const idLista = useId();
   const [itens, setItens] = useState<Item[]>([]);
   const [arrastando, setArrastando] = useState(false);
+  const gravador = useGravador();
+  const gravando = gravador.fase === "gravando" || gravador.fase === "pronto";
   const subindo = itens.some((i) => !i.anexo && !i.erro);
   const prontos = itens.filter((i) => i.anexo).map((i) => i.anexo!);
 
@@ -258,10 +262,15 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
         <div className="flex items-end gap-1 rounded-xl border border-input bg-card p-1 transition-[border-color,box-shadow] duration-[var(--mov-rapido)] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/25">
         <input ref={seletor} type="file" multiple hidden onChange={(e) => { adicionar(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         <Button type="button" variant="ghost" size="icon" aria-label={t.anexar} title={t.anexar} disabled={itens.length >= MAX_ANEXOS}
-          onClick={() => seletor.current?.click()} className="size-11 flex-none text-muted-foreground md:size-10">
+          onClick={() => seletor.current?.click()} className={cn("size-11 flex-none text-muted-foreground md:size-10", gravando && "hidden")}>
           <PaperclipIcon className="size-5" />
         </Button>
-        <label htmlFor="entrada" className="sr-only">{t.rotulo}</label>
+        {gravando && (
+          <BarraGravacao g={gravador} sala={sala}
+            aoInserirTexto={(falado) => { setTexto((atual) => (atual.trim() ? `${atual.trimEnd()} ${falado}` : falado)); requestAnimationFrame(() => ref.current?.focus()); }}
+            aoEnviarAudio={(anexo) => { aoEnviar("", respondendo?.id, [anexo]); aoCancelarResposta(); }} />
+        )}
+        <label htmlFor="entrada" className={cn("sr-only", gravando && "hidden")}>{t.rotulo}</label>
         <Textarea id="entrada" ref={ref} rows={1} value={texto} placeholder={rotuloSala ? t.placeholderReuniao(rotuloSala) : t.placeholder(titulo ?? sala)}
           role="combobox" aria-expanded={aberta} aria-controls={aberta ? idLista : undefined} aria-autocomplete="list"
           aria-activedescendant={aberta ? `${idLista}-${ativo}` : undefined}
@@ -273,10 +282,11 @@ export function Composer({ sala, titulo, rotuloSala, nome, respondendo, candidat
             if (arquivos.length) { e.preventDefault(); adicionar(arquivos); }
           }}
           onKeyDown={aoTeclar}
-          className="max-h-45 min-h-11 flex-1 resize-none border-0 bg-transparent px-1.5 py-2.5 text-base shadow-none focus-visible:border-0 focus-visible:ring-0 md:min-h-10 md:text-sm dark:bg-transparent" />
-        <Button type="submit" size="icon" disabled={!podeEnviar} aria-label={t.enviar} title={t.enviar} className="size-11 flex-none md:size-10">
+          className={cn("max-h-45 min-h-11 flex-1 resize-none border-0 bg-transparent px-1.5 py-2.5 text-base shadow-none focus-visible:border-0 focus-visible:ring-0 md:min-h-10 md:text-sm dark:bg-transparent", gravando && "hidden")} />
+        {!texto.trim() && !prontos.length && <BotaoMicrofone g={gravador} desabilitado={subindo} />}
+        {!gravando && <Button type="submit" size="icon" disabled={!podeEnviar} aria-label={t.enviar} title={t.enviar} className="size-11 flex-none md:size-10">
           <ArrowUpIcon className="size-5" aria-hidden />
-        </Button>
+        </Button>}
         </div>
       </form>
     </div>
