@@ -108,6 +108,8 @@ struct SalaLk {
     name: String,
     #[serde(default)]
     num_participants: u32,
+    #[serde(default)]
+    metadata: String,
 }
 
 /// Evento de webhook do LiveKit (só o que usamos).
@@ -262,6 +264,14 @@ impl LiveKit {
         let esperado = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(corpo));
         let confere = claims.iss == self.chave && bool::from(claims.sha256.as_bytes().ct_eq(esperado.as_bytes()));
         confere.then(|| serde_json::from_slice(corpo).ok()).flatten()
+    }
+
+    /// Os metadados atuais da sala; `None` se ela não existe (ninguém na chamada).
+    pub async fn metadados(&self, sala: &str) -> Resultado<Option<String>> {
+        let corpo = serde_json::json!({ "names": [sala] });
+        let Some(v) = self.twirp("ListRooms", self.token_admin("", true)?, corpo).await? else { return Ok(None) };
+        let resp: RespSalas = serde_json::from_value(v).map_err(|e| ErroHttp::indisponivel("livekit json", e))?;
+        Ok(resp.rooms.into_iter().find(|s| s.name == sala).map(|s| s.metadata))
     }
 
     pub async fn salas_ativas(&self) -> Resultado<Vec<SalaAtiva>> {

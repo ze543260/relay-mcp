@@ -73,7 +73,8 @@ export function FaixaTranscricao() {
   return (
     <p role="status" className="flex flex-none items-center gap-3 rounded-xl border border-destructive bg-card px-3.5 py-2 text-[13px] md:text-sm">
       <span aria-hidden className="size-2.5 flex-none rounded-full bg-destructive motion-safe:animate-pulse" />
-      <span className="min-w-0"><b className="font-semibold">{t.aviso(transcricao.por || "alguém", hora)}</b> <span className="text-muted-foreground">{t.detalhe(transcricao.externa)}</span></span>
+      <span className="min-w-0"><b className="font-semibold">{t.aviso(transcricao.por || "alguém", hora)}</b> <span className="text-muted-foreground">{t.detalhe(transcricao.externa)}</span>
+        {transcricao.acompanham && <> <b className="font-semibold">{t.acompanham(transcricao.acompanham)}</b></>}</span>
     </p>
   );
 }

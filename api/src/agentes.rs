@@ -75,6 +75,7 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Va
                 linhas(con, &sql, params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
             let apelidos: HashMap<String, String> = por_nome(con, "SELECT nome, apelido FROM apelido")?;
             let fotos: HashMap<String, i64> = por_nome(con, "SELECT nome, versao FROM foto")?;
+            let donos: HashMap<String, String> = por_nome(con, "SELECT nome, dono FROM agente WHERE dono IS NOT NULL AND dono<>''")?;
             let sql = format!("SELECT nome, {} FROM status", status::COLUNAS);
             let mut gravados: HashMap<String, Status> =
                 linhas(con, &sql, [], |r| Ok((r.get(0)?, Status::da_linha(r, 1)?)))?.into_iter().collect();
@@ -89,7 +90,7 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap) -> Resultado<Json<Va
                     json!({
                         "nome": nome, "apelido": apelidos.get(&nome), "visto_em": visto.map(iso), "online": publico["estado"] != "offline",
                         "tipo": tipo.unwrap_or_else(|| tipo_pelo_nome(&nome).into()), "tem_token": tem_token, "foto": fotos.get(&nome),
-                        "status": publico,
+                        "dono": donos.get(&nome), "status": publico,
                     })
                 })
                 .collect();

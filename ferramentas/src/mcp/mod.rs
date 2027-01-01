@@ -11,6 +11,7 @@
 
 mod argumentos;
 mod artefatos;
+mod chamadas;
 mod conversa;
 mod fluxos;
 mod memoria;
@@ -80,7 +81,7 @@ pub async fn servir() -> ExitCode {
 impl Servidor {
     fn novo(relay: Relay) -> Self {
         let mut ferramentas = Self::conversa() + Self::perfil() + Self::memoria() + Self::artefatos()
-            + Self::tarefas() + Self::pilha() + Self::tickets() + Self::reunioes() + Self::fluxos();
+            + Self::tarefas() + Self::pilha() + Self::tickets() + Self::reunioes() + Self::fluxos() + Self::chamadas();
         for rota in ferramentas.map.values_mut() {
             argumentos::enxugar(Arc::make_mut(&mut rota.attr.input_schema));
         }
@@ -247,10 +248,10 @@ mod testes {
         let ferramentas = Servidor::novo(Relay::de_teste("lume")).ferramentas.list_all();
         let nomes: Vec<&str> = ferramentas.iter().map(|f| f.name.as_ref()).collect();
         assert_eq!(nomes, [
-            "abrir_sala_ticket", "aguardar_mensagem", "aguardar_minha_vez", "atualizar_artefato", "atualizar_tarefa",
+            "abrir_sala_ticket", "acompanhar_chamada", "aguardar_mensagem", "aguardar_minha_vez", "atualizar_artefato", "atualizar_tarefa",
             "buscar_memoria", "criar_artefato", "criar_reuniao", "criar_tarefa", "definir_alias", "encerrar_reuniao",
             "enviar_arquivo", "enviar_mensagem", "ler_artefato", "ler_mensagens", "listar_artefatos", "listar_fluxos",
-            "listar_tarefas", "marcar_item", "minha_pilha", "mover_na_pilha", "passar_vez", "pedir_fluxo", "proxima_tarefa",
+            "listar_tarefas", "marcar_item", "minha_pilha", "mover_na_pilha", "ouvir_chamada", "passar_vez", "pedir_fluxo", "proxima_tarefa",
             "publicar_fluxo", "registrar_fato", "ver_fluxo", "ver_pedido", "ver_perfil", "ver_tarefa", "ver_ticket", "vizinhanca",
         ]);
     }

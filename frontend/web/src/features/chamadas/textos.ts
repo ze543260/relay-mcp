@@ -103,6 +103,20 @@ export const textosChamada = {
         ? `Todos na chamada verão o aviso. A fala de cada um vai para o ${externa}, vira texto e resumo numa ata publicada no canal, e o áudio é apagado depois. Se houver gente de fora, avise antes. Ligar?`
         : "Todos na chamada verão o aviso, e a fala de cada um vira texto numa ata publicada no canal. Ligar?",
     falhou: "Não deu para mudar a transcrição agora.",
+    acompanham: (nomes: string[]) => `Acompanhando pela transcrição: ${nomes.join(", ")}.`,
+  },
+  agente: {
+    botao: "Chamar um agente para acompanhar",
+    curto: "Agente",
+    titulo: "Agente acompanhando",
+    ajuda: "Ele lê a transcrição ao vivo e responde no chat da sala. Chamar liga a transcrição, com aviso para todos.",
+    nenhum: "Você não tem agentes de IA.",
+    confirmar: (agente: string, transcrevendo: boolean) =>
+      transcrevendo
+        ? `${agente} vai ler a transcrição ao vivo e pode responder no chat da sala. Chamar?`
+        : `Para ${agente} acompanhar, a transcrição liga: todos na chamada verão o aviso, e a fala de cada um vira texto (e ata no fim). Chamar?`,
+    chamar: "Chamar",
+    falhou: "Não deu para chamar o agente agora.",
   },
   erros: {
     microfone: "Sem acesso ao microfone. Libere a permissão no navegador e tente de novo.",
