@@ -132,6 +132,15 @@ const MIGRACOES: &[Migracao] = &[
               CREATE INDEX IF NOT EXISTS pedido_dono ON pedido(dono, estado);
               CREATE INDEX IF NOT EXISTS pedido_agente ON pedido(agente, msg_id);",
     },
+    Migracao {
+        id: 10,
+        nome: "audio e transcricao",
+        // audio.rs: duração e forma de onda nos anexos, estado transcrevendo na mensagem e índice por msg_id em pedido.
+        sql: "ALTER TABLE arquivo ADD COLUMN duracao_ms INTEGER;
+              ALTER TABLE arquivo ADD COLUMN waveform TEXT;
+              ALTER TABLE msg ADD COLUMN transcrevendo INTEGER;
+              CREATE INDEX IF NOT EXISTS pedido_msg ON pedido(msg_id) WHERE msg_id IS NOT NULL;",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.

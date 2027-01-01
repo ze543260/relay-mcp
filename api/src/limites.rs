@@ -18,6 +18,8 @@ pub struct Balde {
 pub static ENVIOS: LazyLock<Balde> = LazyLock::new(|| Balde::novo(10.0, 0.5));
 /// Fatos da memória: rajada de 20, depois 20 por minuto.
 pub static FATOS: LazyLock<Balde> = LazyLock::new(|| Balde::novo(20.0, 1.0 / 3.0));
+/// Transcrições de áudio: rajada de 10, depois 10 por minuto.
+pub static AUDIOS: LazyLock<Balde> = LazyLock::new(|| Balde::novo(10.0, 10.0 / 60.0));
 
 impl Balde {
     pub fn novo(capacidade: f64, por_segundo: f64) -> Self {

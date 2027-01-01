@@ -73,17 +73,30 @@ impl Whisper {
     }
 
     pub async fn transcrever(&self, wavs: &[PathBuf]) -> Resultado<Transcricao> {
+        self.transcrever_com_prompt(wavs, None, None).await
+    }
+
+    pub async fn transcrever_com_prompt(&self, wavs: &[PathBuf], prompt: Option<&str>, threads: Option<u16>) -> Resultado<Transcricao> {
+        let prompt = prompt.map(limpar_prompt).filter(|p| !p.is_empty());
         for lote in wavs.chunks(LOTE) {
-            self.rodar(lote).await?;
+            self.rodar(lote, prompt.as_deref(), threads).await?;
         }
         let segmentos = wavs.iter().map(|w| ler(&saida(w))).collect::<Resultado<_>>()?;
         Ok(Transcricao { segmentos, motor: self.descricao.clone(), resumo: None })
     }
 
-    async fn rodar(&self, lote: &[PathBuf]) -> Resultado<()> {
+    pub fn threads(&self) -> u16 {
+        self.threads
+    }
+
+    async fn rodar(&self, lote: &[PathBuf], prompt: Option<&str>, threads: Option<u16>) -> Resultado<()> {
         let mut cmd = Command::new(&self.binario);
+        let t = threads.unwrap_or(self.threads).max(1);
         // `-mc 0`: sem o contexto do trecho anterior (menos repetição e alucinação).
-        cmd.args(["-l", &self.idioma, "-t", &self.threads.to_string(), "-oj", "-np", "-mc", "0", "-m"]).arg(&self.modelo);
+        cmd.args(["-l", &self.idioma, "-t", &t.to_string(), "-oj", "-np", "-mc", "0", "-m"]).arg(&self.modelo);
+        if let Some(p) = prompt {
+            cmd.args(["--prompt", p]);
+        }
         if let Some(vad) = &self.vad {
             cmd.args(["--vad", "-vm"]).arg(vad);
         }
@@ -101,6 +114,18 @@ impl Whisper {
         }
         Ok(())
     }
+}
+
+/// Prompt inicial para o Whisper: uma linha limpa, até 500 caracteres.
+pub fn limpar_prompt(prompt: &str) -> String {
+    prompt
+        .replace(char::is_control, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(500)
+        .collect()
 }
 
 /// O texto com espaços simples; `None` se não sobrou fala.

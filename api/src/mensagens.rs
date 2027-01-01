@@ -29,7 +29,7 @@ use crate::acesso::{self, Perfil};
 use crate::auth::{self, Quem};
 use crate::comum::{self, agora, com_quem, erro, erro_db, eu_de, iso, no_banco, nome_de, ou_nada, Consulta, Corpo, LIMITE_PAGINA};
 use crate::erro::Resultado;
-use crate::limites::ENVIOS;
+use crate::limites::{AUDIOS, ENVIOS};
 use crate::tempo_real::TempoReal;
 use crate::textos::consulta_fts;
 use crate::{presenca, Estado};
@@ -38,7 +38,7 @@ const ESPERA_MAX: f64 = 300.0;
 const LOTE: i64 = 200;
 const SSE_VIDA: Duration = Duration::from_secs(1800);
 const SSE_PING: Duration = Duration::from_secs(15);
-const COLUNAS: &str = "id, de, para, texto, criado, client_id, reply_to, editado";
+const COLUNAS: &str = "id, de, para, texto, criado, client_id, reply_to, editado, transcrevendo";
 
 static ID_ARQUIVO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w-]{16,64}$").expect("regex de anexo"));
 
@@ -76,10 +76,13 @@ fn msg_da_linha(r: &Row, base: usize) -> rusqlite::Result<Map<String, Value>> {
     if let Some(rt) = r.get::<_, Option<i64>>(base + 6)?.filter(|r| *r != 0) {
         m.insert("reply_to".into(), json!(rt));
     }
+    if let Some(tr) = r.get::<_, Option<i64>>(base + 8)? {
+        m.insert("transcrevendo".into(), json!(tr != 0));
+    }
     Ok(m)
 }
 
-/// Preenche `anexos` numa consulta só.
+/// Preenche `anexos` (com `duracao_ms`/`waveform` quando houver) e `pedido_audio` numa consulta cada.
 fn com_anexos(con: &Connection, msgs: &mut [Map<String, Value>]) -> Resultado<()> {
     if msgs.is_empty() {
         return Ok(());
@@ -87,15 +90,20 @@ fn com_anexos(con: &Connection, msgs: &mut [Map<String, Value>]) -> Resultado<()
     let ids: Vec<i64> = msgs.iter().filter_map(|m| m["id"].as_i64()).collect();
     let marcas = vec!["?"; ids.len()].join(",");
     let mut st = con
-        .prepare(&format!("SELECT id, nome, tipo, tamanho, msg_id FROM arquivo WHERE msg_id IN ({marcas}) ORDER BY criado"))
+        .prepare(&format!("SELECT id, nome, tipo, tamanho, msg_id, duracao_ms, waveform FROM arquivo WHERE msg_id IN ({marcas}) ORDER BY criado"))
         .map_err(erro_db)?;
     let mut por_msg: HashMap<i64, Vec<Value>> = HashMap::new();
     let linhas = st
         .query_map(params_from_iter(&ids), |r| {
             let aid: String = r.get(0)?;
-            Ok((r.get::<_, i64>(4)?, json!({ "id": aid, "nome": r.get::<_, Option<String>>(1)?,
-                "tipo": r.get::<_, Option<String>>(2)?, "tamanho": r.get::<_, Option<i64>>(3)?,
-                "url": format!("/arquivos/{aid}") })))
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(aid));
+            obj.insert("nome".into(), json!(r.get::<_, Option<String>>(1)?));
+            obj.insert("tipo".into(), json!(r.get::<_, Option<String>>(2)?));
+            obj.insert("tamanho".into(), json!(r.get::<_, Option<i64>>(3)?));
+            obj.insert("url".into(), json!(format!("/arquivos/{aid}")));
+            crate::arquivos::inserir_campos_audio(&mut obj, r.get(5)?, r.get::<_, Option<String>>(6)?.as_deref());
+            Ok((r.get::<_, i64>(4)?, Value::Object(obj)))
         })
         .map_err(erro_db)?;
     for l in linhas {
@@ -107,7 +115,7 @@ fn com_anexos(con: &Connection, msgs: &mut [Map<String, Value>]) -> Resultado<()
             m.insert("anexos".into(), Value::Array(a));
         }
     }
-    Ok(())
+    crate::pedidos::com_pedidos_audio(con, msgs)
 }
 
 /// Mensagens que `eu` pode ver: públicas, as minhas e as para mim; admin com `todas` vê as privadas alheias. Canal que não
@@ -146,7 +154,7 @@ fn ler(con: &Connection, quem: &Quem, p: &Perfil, sala: &str, eu: Option<&str>, 
         .query_map(params_from_iter(todos), |r| {
             let mut m = msg_da_linha(r, 0)?;
             if geral {
-                m.insert("sala".into(), json!(r.get::<_, Option<String>>(8)?));
+                m.insert("sala".into(), json!(r.get::<_, Option<String>>(9)?));
             }
             Ok(m)
         })
@@ -367,7 +375,7 @@ async fn buscar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
         let mut linhas = st
             .query_map(params_from_iter(todos), |r| {
                 let mut m = msg_da_linha(r, 0)?;
-                m.insert("sala".into(), json!(r.get::<_, Option<String>>(8)?));
+                m.insert("sala".into(), json!(r.get::<_, Option<String>>(9)?));
                 Ok(m)
             })
             .map_err(erro_db)?
@@ -500,6 +508,7 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> 
         Some(v) => Some(v.as_i64().ok_or_else(|| erro(StatusCode::BAD_REQUEST, "reply_to_invalido", "reply_to deve ser o id de uma mensagem."))?),
     };
     let tr = Arc::clone(&e.tempo_real);
+    let tem_escriba = e.escriba.is_some();
     let resposta = com_quem(&e, h, Method::POST, move |con, quem, p| {
         acesso::conferir_sala(con, &p, &sala, true)?;
         let de = if quem.mestre && !quem.via_cookie {
@@ -521,30 +530,64 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> 
             }
         }
         let tx = con.transaction().map_err(erro_db)?;
+        let mut audio_anexo: Option<(String, i64, Option<i64>)> = None;
         if !anexos.is_empty() {
             let marcas = vec!["?"; anexos.len()].join(",");
             let mut args: Vec<Sql> = anexos.iter().cloned().map(Sql::from).collect();
             args.push(de.clone().into());
-            let livres: i64 = tx
-                .query_row(
-                    &format!("SELECT COUNT(*) FROM arquivo WHERE id IN ({marcas}) AND de=? AND msg_id IS NULL"),
-                    params_from_iter(args),
-                    |r| r.get(0),
-                )
+            let mut st = tx
+                .prepare(&format!("SELECT id, tipo, tamanho, duracao_ms FROM arquivo WHERE id IN ({marcas}) AND de=? AND msg_id IS NULL"))
                 .map_err(erro_db)?;
+            let encontrados: Vec<(String, String, i64, Option<i64>)> = st
+                .query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(erro_db)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(erro_db)?;
+            drop(st);
             let unicos: std::collections::HashSet<&String> = anexos.iter().collect();
-            if livres != unicos.len() as i64 {
+            if encontrados.len() != unicos.len() {
                 return Err(erro(StatusCode::BAD_REQUEST, "anexos_invalidos", "Arquivo inexistente, de outra pessoa ou já usado."));
             }
+            if texto.trim().is_empty() {
+                for aid in &anexos {
+                    if let Some((id_a, tipo, tam, dur)) = encontrados.iter().find(|(id_a, _, _, _)| id_a == aid)
+                        && tipo.starts_with("audio/")
+                    {
+                        audio_anexo = Some((id_a.clone(), *tam, *dur));
+                        break;
+                    }
+                }
+            }
         }
+        let (texto_gravar, transcrevendo, agendar_audio) = if let Some((aid, tam, dur)) = audio_anexo {
+            let elegivel = tem_escriba
+                && tam <= crate::audio::AUDIO_MAX_BYTES as i64
+                && dur.is_none_or(|ms| ms <= crate::audio::AUDIO_MAX_MS);
+            if elegivel {
+                AUDIOS.gastar(&de, "Devagar: limite de transcrições atingido (máx. 10/min).")?;
+                ("🎤 áudio".to_owned(), Some(1_i64), Some(aid))
+            } else {
+                ("🎤 áudio".to_owned(), Some(0_i64), None)
+            }
+        } else {
+            (texto.clone(), None, None)
+        };
         tx.execute(
-            "INSERT INTO msg (sala, de, para, texto, criado, client_id, reply_to, via) VALUES (?,?,?,?,?,?,?,?)",
-            params![sala, de, para, texto, agora(), client_id, reply_to, via(&quem)],
+            "INSERT INTO msg (sala, de, para, texto, criado, client_id, reply_to, via, transcrevendo) VALUES (?,?,?,?,?,?,?,?,?)",
+            params![sala, de, para, texto_gravar, agora(), client_id, reply_to, via(&quem), transcrevendo],
         )
         .map_err(erro_db)?;
         let id = tx.last_insert_rowid();
-        comum::indexar_mensagem(&tx, id, &texto, None)?;
-        crate::pedidos::ao_postar(&tx, &sala, id, &de, para.as_deref(), &texto, false)?;
+        comum::indexar_mensagem(&tx, id, &texto_gravar, None)?;
+        if transcrevendo.is_some() {
+            if let Some(dest) = para.as_deref()
+                && crate::pedidos::resolver_agente(&tx, dest)?.is_some()
+            {
+                crate::pedidos::ao_transcrever_audio(&tx, &sala, id, &de, Some(dest), &texto_gravar)?;
+            }
+        } else {
+            crate::pedidos::ao_postar(&tx, &sala, id, &de, para.as_deref(), &texto_gravar, false)?;
+        }
         if !anexos.is_empty() {
             let marcas = vec!["?"; anexos.len()].join(",");
             let mut args: Vec<Sql> = vec![id.into()];
@@ -555,12 +598,16 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> 
         registrar_leitura(&tx, Some(&de), &sala, id)?; // quem escreveu leu até ali
         tx.commit().map_err(erro_db)?;
         tr.parou_de_digitar(&sala, &de);
-        Ok((StatusCode::CREATED, json!({ "id": id }), Some(())))
+        let tarefa = agendar_audio.map(|aid| (sala, id, de, para, aid));
+        Ok((StatusCode::CREATED, json!({ "id": id }), Some(tarefa)))
     })
     .await?;
     let (status, corpo, mudou) = resposta;
-    if mudou.is_some() {
+    if let Some(tarefa) = mudou {
         e.tempo_real.avisar();
+        if let Some((sala, id, de, para, aid)) = tarefa {
+            tokio::spawn(crate::audio::transcrever_mensagem(Arc::clone(&e), sala, id, de, para, aid));
+        }
     }
     Ok((status, Json(corpo)).into_response())
 }
@@ -592,9 +639,12 @@ async fn editar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap,
         let para: Option<String> = tx.query_row("SELECT para FROM msg WHERE id=?", [id], |r| r.get(0)).map_err(erro_db)?;
         crate::pedidos::ao_postar(&tx, sala.as_deref().unwrap_or(""), id, &eu, para.as_deref(), &texto, true)?;
         comum::registrar_evento(&tx, "editada", sala.as_deref().unwrap_or(""), id)?;
-        let m = tx
+        let mut m = tx
             .query_row(&format!("SELECT {COLUNAS} FROM msg WHERE id=?"), [id], |r| msg_da_linha(r, 0))
             .map_err(erro_db)?;
+        let mut lista = vec![m];
+        com_anexos(&tx, &mut lista)?;
+        m = lista.pop().expect("mensagem");
         tx.commit().map_err(erro_db)?;
         Ok(Value::Object(m))
     })
@@ -619,6 +669,7 @@ async fn apagar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap)
         // Apagamento real; o evento guarda só o id (auditoria sem conteúdo).
         comum::indexar_mensagem(&tx, id, "", antigo.as_deref())?;
         tx.execute("DELETE FROM msg WHERE id=?", [id]).map_err(erro_db)?;
+        tx.execute("DELETE FROM pedido WHERE msg_id=?", [id]).map_err(erro_db)?;
         let anexos = comum::tirar_anexos(&tx, "msg_id=?", &[id.into()])?;
         comum::registrar_evento(&tx, "apagada", sala.as_deref().unwrap_or(""), id)?;
         tx.commit().map_err(erro_db)?;
