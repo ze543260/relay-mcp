@@ -119,9 +119,10 @@ pub fn filtro_visiveis(quem: &Quem, p: &Perfil, eu: Option<&str>, todas: bool, t
         return (canal, args_canal);
     }
     let eu_sql = eu.map_or(Sql::Null, |e| Sql::from(e.to_owned()));
-    let mut args = vec![eu_sql.clone(), eu_sql];
+    let mut args = vec![eu_sql.clone(), eu_sql.clone(), eu_sql];
     args.extend(args_canal);
-    (format!("({t}para IS NULL OR {t}para=? OR {t}de=?) AND {canal}"), args)
+    // Pedido retido para este agente (pedidos.rs) só aparece depois que o dono aprovar.
+    (format!("({t}para IS NULL OR {t}para=? OR {t}de=?) AND {t}id {} AND {canal}", crate::pedidos::SQL_RETIDAS), args)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -543,6 +544,7 @@ async fn postar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(c): Corpo) -> 
         .map_err(erro_db)?;
         let id = tx.last_insert_rowid();
         comum::indexar_mensagem(&tx, id, &texto, None)?;
+        crate::pedidos::ao_postar(&tx, &sala, id, &de, para.as_deref(), &texto, false)?;
         if !anexos.is_empty() {
             let marcas = vec!["?"; anexos.len()].join(",");
             let mut args: Vec<Sql> = vec![id.into()];
@@ -587,6 +589,8 @@ async fn editar(State(e): State<Arc<Estado>>, Path(id): Path<i64>, h: HeaderMap,
         let tx = con.transaction().map_err(erro_db)?;
         tx.execute("UPDATE msg SET texto=?, editado=? WHERE id=?", params![texto, agora(), id]).map_err(erro_db)?;
         comum::indexar_mensagem(&tx, id, &texto, antigo.as_deref())?;
+        let para: Option<String> = tx.query_row("SELECT para FROM msg WHERE id=?", [id], |r| r.get(0)).map_err(erro_db)?;
+        crate::pedidos::ao_postar(&tx, sala.as_deref().unwrap_or(""), id, &eu, para.as_deref(), &texto, true)?;
         comum::registrar_evento(&tx, "editada", sala.as_deref().unwrap_or(""), id)?;
         let m = tx
             .query_row(&format!("SELECT {COLUNAS} FROM msg WHERE id=?"), [id], |r| msg_da_linha(r, 0))

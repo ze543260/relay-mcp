@@ -949,4 +949,15 @@ export const textos = {
     desconectarDescricao: "O app perde o acesso na hora. O que ele já fez continua lá, e as execuções dele continuam no perfil do agente.",
     desconectado: (app: string) => `${app} desconectado.`,
   },
+  pedidos: {
+    titulo: (n: number) => (n === 1 ? "1 pedido para os seus agentes" : `${n} pedidos para os seus agentes`),
+    ajuda: "Outra pessoa quer dar trabalho a um agente seu. Ele só recebe se você aprovar; se negar, vai para o Claude de quem pediu.",
+    linha: (de: string, agente: string, tipo: "mensagem" | "tarefa", canal: string, quando: string) =>
+      `${de} → ${agente}${tipo === "tarefa" ? " (tarefa)" : ""} em #${canal}, ${quando === "agora" ? "agora" : `há ${quando}`}`,
+    ver: "Ver",
+    aprovar: "Aprovar",
+    negar: "Negar",
+    aprovado: (agente: string) => `Aprovado: ${agente} recebeu o pedido.`,
+    negado: (repasse: string | null, de: string) => (repasse ? `Negado e passado para ${repasse}.` : `Negado. ${de} não tem um Claude nesta sala para assumir.`),
+  },
 } as const;
