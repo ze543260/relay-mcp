@@ -66,11 +66,12 @@ export function Canais({ espaco }: { espaco: Espaco }) {
               <Input aria-label={t.topico} placeholder={t.topico} value={topico} maxLength={300} onChange={(e) => setTopico(e.target.value)} className="h-10" />
               <Button type="submit" disabled={criar.isPending} className="h-10">{t.criarCanal}</Button>
             </div>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              <label className="flex min-h-8 items-center gap-2 text-sm">
-                <Checkbox checked={privado} onCheckedChange={(v) => setPrivado(v)} /> {t.privadoAjuda}
-              </label>
-              <div className="w-44"><SeletorNivel valor={nivel} mudar={(n) => setNivel(n ?? 1)} /></div>
+            <label className="flex min-h-8 w-fit items-center gap-2 text-sm">
+              <Checkbox checked={privado} onCheckedChange={(v) => setPrivado(v)} /> {t.privadoAjuda}
+            </label>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <span className="shrink-0 text-sm">{textos.sigilo.nivel}</span>
+              <div className="w-44 shrink-0"><SeletorNivel valor={nivel} mudar={(n) => setNivel(n ?? 1)} /></div>
               <p className="min-w-0 flex-[1_1_220px] text-xs text-muted-foreground">{textos.sigilo.ajuda[nivel]}</p>
             </div>
             {erro && <p id="erro-canal" role="alert" className="text-sm text-destructive">{erro}</p>}
