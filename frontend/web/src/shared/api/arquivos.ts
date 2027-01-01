@@ -4,7 +4,7 @@ import type { Anexo } from "./tipos";
 export const ARQUIVO_MAX = 25 * 1024 * 1024;
 
 /** Sobe um arquivo cru (corpo = bytes); a sessão vai no cookie. Com progresso via XHR. */
-export function subirArquivo(arquivo: File, aoProgresso?: (fracao: number) => void, sinal?: AbortSignal): Promise<Anexo> {
+export function subirArquivo(arquivo: File, aoProgresso?: (fracao: number) => void, sinal?: AbortSignal, cabecalhos?: Record<string, string>): Promise<Anexo> {
   return new Promise((ok, falha) => {
     if (arquivo.size > ARQUIVO_MAX) return falha(new ErroApi(413, "arquivo_grande", "Arquivo grande demais (máx. 25 MB).", null));
     const xhr = new XMLHttpRequest();
@@ -13,6 +13,7 @@ export function subirArquivo(arquivo: File, aoProgresso?: (fracao: number) => vo
     xhr.setRequestHeader("X-Relay", "1");
     xhr.setRequestHeader("X-Nome", encodeURIComponent(arquivo.name || "arquivo"));
     xhr.setRequestHeader("Content-Type", arquivo.type || "application/octet-stream");
+    for (const [k, v] of Object.entries(cabecalhos ?? {})) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) aoProgresso?.(e.loaded / e.total); };
     xhr.onload = () => {
       const corpo = (() => { try { return JSON.parse(xhr.responseText) as Record<string, unknown>; } catch { return {}; } })();

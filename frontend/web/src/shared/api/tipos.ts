@@ -4,6 +4,9 @@ export interface Anexo {
   tipo: string;
   tamanho: number;
   url: string;
+  /** Áudio gravado no relay: duração e a onda (0–100) calculada no cliente ao gravar. */
+  duracao_ms?: number;
+  waveform?: number[];
 }
 
 export interface Mensagem {
@@ -20,6 +23,10 @@ export interface Mensagem {
   anexos?: Anexo[];
   /** Epoch em segundos da última edição. */
   editado?: number;
+  /** Mensagem de áudio esperando a transcrição (o texto chega por edição). */
+  transcrevendo?: boolean;
+  /** Áudio que menciona agente: só vai a ele depois do toque do autor (pedido tipo 'audio'). */
+  pedido_audio?: { id: number; estado: "pendente" | "aprovado" | "negado"; agentes: string[] };
 }
 
 export interface Sala {

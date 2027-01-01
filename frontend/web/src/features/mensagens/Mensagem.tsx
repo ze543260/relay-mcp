@@ -7,6 +7,7 @@ import { AbrirArtefatoContexto } from "@/features/artefatos/api";
 import { AbrirPerfilContexto } from "@/features/perfil/api";
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
+import { ConfirmacaoAudio } from "@/features/audio/Confirmacao";
 import { ListaAnexos } from "./Anexos";
 import { TicketsDaMensagem } from "@/features/jira/CartaoTicket";
 import { cn } from "@/lib/utils";
@@ -198,13 +199,18 @@ export const Mensagem = memo(function Mensagem(props: Props) {
                 ) : citada ? <><b className="font-medium text-foreground">{citada.de}</b> {resumo(citada.texto)}</> : t.citacaoIndisponivel}
               </blockquote>
             )}
-            <Suspense fallback={<p className="whitespace-pre-wrap">{m.texto}</p>}>
-              <Markdown texto={m.texto} />
-            </Suspense>
+            {m.transcrevendo ? (
+              <p role="status" className="text-muted-foreground italic motion-safe:animate-pulse">{textos.audio.transcrevendo}</p>
+            ) : (
+              <Suspense fallback={<p className="whitespace-pre-wrap">{m.texto}</p>}>
+                <Markdown texto={m.texto} />
+              </Suspense>
+            )}
           </div>
         )}
         {editando === null && confirmada && <TicketsDaMensagem texto={m.texto} />}
         {m.anexos && m.anexos.length > 0 && <ListaAnexos anexos={m.anexos} />}
+        {editando === null && <ConfirmacaoAudio m={m} minha={minha} aoEditar={aoEditar ? () => setEditando(m.texto) : undefined} />}
         {fio && aoAbrirFio && <SeloFio fio={fio} de={apelido ?? m.de} aoAbrir={() => aoAbrirFio(m.id)} />}
         {seguida && (m.editado || estado || lida) && <div className="flex items-center gap-2 text-xs text-muted-foreground">{situacao}</div>}
         {estado === "erro" && (
