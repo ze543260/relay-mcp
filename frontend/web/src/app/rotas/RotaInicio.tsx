@@ -14,6 +14,7 @@ import { AvatarPessoa } from "@/features/identidade/AvatarPessoa";
 import { useIdentidades } from "@/features/identidade/identidade";
 import { consultaPrevia, useEsperam, type ItemEspera } from "@/features/inicio/useEsperam";
 import { useDecidirFato } from "@/features/memoria/api";
+import { PedidosDosAgentes } from "@/features/pedidos/Pedidos";
 import { usePilha, type ItemPilha } from "@/features/perfil/Pilha";
 import { fazendoO } from "@/features/presenca/status";
 import { ListaCanais } from "@/features/salas/ListaCanais";
@@ -76,6 +77,7 @@ export function RotaInicio() {
 function Painel() {
   return (
     <>
+      <PedidosDosAgentes />
       <EsperamVoce />
       <div className="grid gap-x-12 gap-y-7 grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="grid min-w-0 content-start gap-7 md:gap-8"><AgentesTrabalhando /><SuasTarefas /></div>

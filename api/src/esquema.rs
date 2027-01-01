@@ -121,6 +121,17 @@ const MIGRACOES: &[Migracao] = &[
               UPDATE agente SET via_oauth=1 WHERE token_hash IS NULL AND tipo='ia'
                 AND nome IN (SELECT agente FROM oauth_token);",
     },
+    Migracao {
+        id: 9,
+        nome: "pedidos a agente de outra pessoa",
+        // pedidos.rs: trabalho dado a agente alheio espera o dono aprovar; negado, vai para o Claude de quem pediu.
+        sql: "CREATE TABLE IF NOT EXISTS pedido (
+                id INTEGER PRIMARY KEY, tipo TEXT NOT NULL, sala TEXT NOT NULL, agente TEXT NOT NULL, dono TEXT NOT NULL,
+                de TEXT NOT NULL, msg_id INTEGER, tarefa_id INTEGER, resumo TEXT NOT NULL, estado TEXT NOT NULL,
+                criado REAL NOT NULL, decidido REAL, decidido_por TEXT, repassado_a TEXT);
+              CREATE INDEX IF NOT EXISTS pedido_dono ON pedido(dono, estado);
+              CREATE INDEX IF NOT EXISTS pedido_agente ON pedido(agente, msg_id);",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.

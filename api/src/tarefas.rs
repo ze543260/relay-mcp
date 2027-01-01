@@ -382,17 +382,27 @@ async fn criar(State(e): State<Arc<Estado>>, h: HeaderMap, Corpo(mut c): Corpo) 
             let por = nome_de(quem, &c)?;
             let titulo = texto_de(&v, "titulo").unwrap_or_default();
             let responsavel = texto_de(&v, "responsavel");
+            // Agente de outra pessoa: a tarefa nasce sem responsável e o dono decide (pedidos.rs).
+            let alheio = match responsavel {
+                Some(r) => crate::pedidos::alheio(con, &por, r)?,
+                None => false,
+            };
+            let responsavel = responsavel.filter(|_| !alheio);
             // Urgente: entra no topo da pilha do responsável.
             let topo = responsavel.filter(|_| comum::verdade(c.get("topo"))).map(|r| posicao_na_pilha(con, r, true)).transpose()?;
             let nova = Nova { sala: &sala, titulo, criada_por: &por, msg_id: comum::inteiro(c.get("msg_id")), pilha: topo, ..Default::default() };
             let tid = inserir(con, &nova)?;
-            v.iter().try_for_each(|campo| gravar(con, tid, campo))?;
+            v.iter().filter(|(campo, _)| !(alheio && *campo == "responsavel")).try_for_each(|campo| gravar(con, tid, campo))?;
             if let Some(nomes) = ou_nada(c.get("etiquetas")) {
                 definir_etiquetas(con, &sala, tid, nomes)?;
             }
             registrar_atividade(con, tid, &por, "criada", &Value::Null, &titulo.into())?;
             let para = responsavel.map(|r| format!(" → @{r}")).unwrap_or_default();
             comum::mensagem_sistema(con, &sala, &format!("📋 **{por}** criou a tarefa **#{tid}** {titulo}{para}"))?;
+            if alheio {
+                let agente = texto_de(&v, "responsavel").unwrap_or_default();
+                crate::pedidos::segurar_tarefa(con, &sala, tid, titulo, &por, agente)?;
+            }
             registrar_evento(con, "tarefa", &sala, tid)?;
             Ok((StatusCode::CREATED, Json(tarefa_completa(con, tid)?)))
         })
@@ -409,7 +419,15 @@ async fn alterar(State(e): State<Arc<Estado>>, Rota(tid): Rota<i64>, h: HeaderMa
             let (sala, titulo) = (comum::texto(t.get("sala")), comum::texto(t.get("titulo")));
             // Só grava (e registra no histórico) o que mudou de fato.
             let mut mudancas: Campos = Vec::new();
+            let mut retida: Option<String> = None;
             for (campo, novo) in v {
+                if campo == "responsavel"
+                    && let Sql::Text(r) = &novo
+                    && crate::pedidos::alheio(con, &por, r)?
+                {
+                    retida = Some(r.clone());
+                    continue;
+                }
                 let atual: Option<Sql> = uma(con, &format!("SELECT {campo} FROM tarefa WHERE id=?"), [tid], |r| r.get(0))?;
                 if atual.as_ref() != Some(&novo) {
                     mudancas.push((campo, novo));
@@ -419,6 +437,9 @@ async fn alterar(State(e): State<Arc<Estado>>, Rota(tid): Rota<i64>, h: HeaderMa
                 Some(nomes) => definir_etiquetas(con, &sala, tid, nomes)?,
                 None => None,
             };
+            if let Some(agente) = &retida {
+                crate::pedidos::segurar_tarefa(con, &sala, tid, &titulo, &por, agente)?;
+            }
             if mudancas.is_empty() && etiquetas.is_none() {
                 return tarefa_completa(con, tid).map(Json);
             }
