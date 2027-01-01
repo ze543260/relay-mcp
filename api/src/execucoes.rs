@@ -158,18 +158,19 @@ pub fn ligar(con: &Connection, quem: &Quem, headers: &HeaderMap) -> Resultado<Op
     Ok(Some(id))
 }
 
-/// Fim do pedido: desliga a gravação, estica a execução e apaga a que ficou vazia.
+/// Fim do pedido: desliga a gravação e estica a execução, se ela ganhou passos.
+///
+/// A vazia fica: outro pedido do mesmo agente, rodando ao mesmo tempo (o status "trabalhando" do MCP vai junto com
+/// cada escrita), pode estar usando a mesma execução, e apagá-la aqui derrubava a escrita dele por chave estrangeira.
+/// A lista esconde as vazias, e a faxina as apaga depois.
 pub fn fechar(con: &Connection, execucao: Option<String>) -> Resultado<()> {
     let Some(id) = execucao else { return Ok(()) };
     executar(con, "DELETE FROM temp.exec_atual", [])?;
-    let passos: i64 = con
-        .query_row("SELECT COUNT(*) FROM execucao_passo WHERE execucao_id=?", [&id], |r| r.get(0))
-        .map_err(erro_db)?;
-    if passos == 0 {
-        executar(con, "DELETE FROM execucao WHERE id=?", [&id])?;
-    } else {
-        executar(con, "UPDATE execucao SET fim=? WHERE id=?", params![agora(), id])?;
-    }
+    executar(
+        con,
+        "UPDATE execucao SET fim=? WHERE id=? AND EXISTS (SELECT 1 FROM execucao_passo p WHERE p.execucao_id=execucao.id)",
+        params![agora(), id],
+    )?;
     Ok(())
 }
 
@@ -256,6 +257,8 @@ const SELECT_EXECUCAO: &str = "SELECT x.id, x.agente, x.dono, x.origem, x.inicio
        (SELECT COUNT(*) FROM execucao_passo p WHERE p.execucao_id=x.id AND p.operacao='externo'),
        (SELECT COUNT(*) FROM execucao_passo p WHERE p.execucao_id=x.id AND p.operacao!='externo' AND p.desfeito IS NULL)
   FROM execucao x";
+/// Execução sem passo (pedido que só leu ou mudou status) não aparece.
+const COM_PASSOS: &str = "EXISTS (SELECT 1 FROM execucao_passo p WHERE p.execucao_id=x.id)";
 
 async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resultado<Json<Value>> {
     let agente = q.texto("agente");
@@ -285,14 +288,14 @@ async fn listar(State(e): State<Arc<Estado>>, h: HeaderMap, q: Consulta) -> Resu
                     if !pode_ver(con, quem, p, &a)? {
                         return Err(nao_encontrado("agente_inexistente", "Agente não encontrado."));
                     }
-                    let sql = format!("{SELECT_EXECUCAO} WHERE x.agente=? ORDER BY x.fim DESC LIMIT {limite}");
+                    let sql = format!("{SELECT_EXECUCAO} WHERE x.agente=? AND {COM_PASSOS} ORDER BY x.fim DESC LIMIT {limite}");
                     linhas(con, &sql, [a], execucao_json)?
                 }
                 None => {
                     // Sem filtro: as dos agentes de quem pede (o admin do servidor vê todas).
                     let eu = quem.nome.clone().unwrap_or_default();
                     let todas = p.mestre || quem.admin;
-                    let sql = format!("{SELECT_EXECUCAO} WHERE ?1 OR x.dono=?2 OR x.agente=?2 ORDER BY x.fim DESC LIMIT {limite}");
+                    let sql = format!("{SELECT_EXECUCAO} WHERE (?1 OR x.dono=?2 OR x.agente=?2) AND {COM_PASSOS} ORDER BY x.fim DESC LIMIT {limite}");
                     linhas(con, &sql, params![todas, eu], execucao_json)?
                 }
             };
@@ -593,6 +596,8 @@ async fn desfazer(State(e): State<Arc<Estado>>, Rota(id): Rota<String>, h: Heade
 pub fn faxina(con: &Connection) -> Resultado<()> {
     let limite = agora() - RETENCAO_S;
     executar(con, "DELETE FROM execucao_passo WHERE quando<?", [limite])?;
-    executar(con, "DELETE FROM execucao WHERE fim<? AND NOT EXISTS (SELECT 1 FROM execucao_passo p WHERE p.execucao_id=execucao.id)", [limite])?;
+    // Vazia: passada a janela de reuso, ninguém mais a pega.
+    let vazia = agora() - 2.0 * JANELA_S;
+    executar(con, "DELETE FROM execucao WHERE fim<? AND NOT EXISTS (SELECT 1 FROM execucao_passo p WHERE p.execucao_id=execucao.id)", [vazia])?;
     Ok(())
 }
