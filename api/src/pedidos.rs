@@ -9,7 +9,7 @@
 //!
 //! Cumprimento curto ("oi", "valeu", "feliz ano novo") passa direto: não é trabalho.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -17,12 +17,14 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use regex::Regex;
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+use rusqlite::types::Value as Sql;
+use rusqlite::{params, params_from_iter, Connection};
+use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
 
-use crate::comum::{self, agora, executar, iso, linhas, uma};
+use crate::comum::{self, agora, erro_db, executar, iso, linhas, uma};
 use crate::erro::{ErroHttp, Resultado};
+use crate::textos::normalizar;
 use crate::Estado;
 
 const RESUMO_MAX: usize = 280;
@@ -37,6 +39,60 @@ pub fn rotas() -> Router<Arc<Estado>> {
 
 /// Cláusula de `filtro_visiveis`: mensagem com pedido pendente ou negado para `eu` não aparece para `eu`.
 pub const SQL_RETIDAS: &str = "NOT IN (SELECT msg_id FROM pedido WHERE agente=? AND msg_id IS NOT NULL AND estado IN ('pendente','negado'))";
+
+/// Resolve uma menção (`nome` ou `apelido`, sem diferenciar maiúsculas nem acentos) para o nome canônico de um agente IA ativo.
+pub fn resolver_agente(con: &Connection, citado: &str) -> Resultado<Option<String>> {
+    if let Some(nome) = uma(
+        con,
+        "SELECT nome FROM agente WHERE nome=? COLLATE NOCASE AND tipo='ia' AND revogado IS NULL",
+        [citado],
+        |r| r.get::<_, String>(0),
+    )? {
+        return Ok(Some(nome));
+    }
+    if let Some(nome) = uma(
+        con,
+        "SELECT a.nome FROM apelido ap JOIN agente a ON a.nome=ap.nome
+          WHERE ap.apelido=? COLLATE NOCASE AND a.tipo='ia' AND a.revogado IS NULL",
+        [citado],
+        |r| r.get::<_, String>(0),
+    )? {
+        return Ok(Some(nome));
+    }
+    let alvo = normalizar(citado);
+    if alvo.is_empty() {
+        return Ok(None);
+    }
+    let candidatos: Vec<(String, Option<String>)> = linhas(
+        con,
+        "SELECT a.nome, ap.apelido FROM agente a LEFT JOIN apelido ap ON ap.nome=a.nome
+          WHERE a.tipo='ia' AND a.revogado IS NULL",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    for (nome, apelido) in candidatos {
+        if normalizar(&nome) == alvo || apelido.as_deref().is_some_and(|ap| normalizar(ap) == alvo) {
+            return Ok(Some(nome));
+        }
+    }
+    Ok(None)
+}
+
+/// Agentes IA mencionados em `para` ou no `texto`, já resolvidos (apelido → nome canônico) e sem repetição.
+fn agentes_citados(con: &Connection, para: Option<&str>, texto: &str) -> Resultado<Vec<String>> {
+    let mut brutos: Vec<String> = para.map(str::to_owned).into_iter().collect();
+    brutos.extend(MENCAO.captures_iter(texto).map(|c| c[1].to_owned()));
+    let mut vistos = HashSet::new();
+    let mut saida = Vec::new();
+    for b in brutos {
+        if let Some(agente) = resolver_agente(con, &b)?
+            && vistos.insert(agente.to_lowercase())
+        {
+            saida.push(agente);
+        }
+    }
+    Ok(saida)
+}
 
 /// Dono de um agente de IA (nunca o próprio nome).
 fn dono_de(con: &Connection, agente: &str) -> Resultado<Option<String>> {
@@ -80,18 +136,53 @@ fn citar(texto: &str) -> String {
 
 /// Depois de gravar (ou editar) uma mensagem: retém o que for trabalho para agente de outra pessoa. Na edição, pedido já
 /// decidido volta a pendente: aprovar um texto e trocar por outro não vale.
+/// Se a mensagem ainda tiver pedido `tipo='audio'` pendente (o autor editou a transcrição antes de confirmar), atualiza
+/// os pedidos `tipo='audio'` com as novas menções sem disparar pedidos `tipo='mensagem'` antes do toque do autor.
 pub fn ao_postar(con: &Connection, sala: &str, msg_id: i64, de: &str, para: Option<&str>, texto: &str, edicao: bool) -> Resultado<()> {
-    let mut alvos: Vec<String> = para.map(str::to_owned).into_iter().collect();
-    alvos.extend(MENCAO.captures_iter(texto).map(|c| c[1].to_owned()));
-    let mut vistos = HashSet::new();
+    let alvos = agentes_citados(con, para, texto)?;
+    if edicao {
+        let pendentes_audio: Vec<(i64, String)> = linhas(
+            con,
+            "SELECT id, agente FROM pedido WHERE msg_id=? AND tipo='audio' AND estado='pendente'",
+            [msg_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if !pendentes_audio.is_empty() {
+            let novos: Vec<String> = alvos.into_iter().filter(|a| a != de).collect();
+            let novo_set: HashSet<&str> = novos.iter().map(String::as_str).collect();
+            let r = resumo(texto);
+            for (pid, ag) in &pendentes_audio {
+                if novo_set.contains(ag.as_str()) {
+                    executar(con, "UPDATE pedido SET resumo=? WHERE id=?", params![r, pid])?;
+                } else {
+                    executar(con, "DELETE FROM pedido WHERE id=?", [pid])?;
+                }
+            }
+            let ja_tinha: HashSet<&str> = pendentes_audio.iter().map(|(_, a)| a.as_str()).collect();
+            for ag in &novos {
+                if !ja_tinha.contains(ag.as_str()) {
+                    executar(
+                        con,
+                        "INSERT INTO pedido (tipo, sala, agente, dono, de, msg_id, resumo, estado, criado) VALUES ('audio',?,?,?,?,?,?,'pendente',?)",
+                        params![sala, ag, de, de, msg_id, r, agora()],
+                    )?;
+                }
+            }
+            return Ok(());
+        }
+    }
     let trabalho = !cumprimento(texto);
-    for agente in alvos.into_iter().filter(|a| vistos.insert(a.to_lowercase())) {
+    for agente in alvos {
         let Some(dono) = dono_de(con, &agente)? else { continue };
         if livre(con, de, &agente, &dono)? {
             continue;
         }
-        let existente: Option<(i64, String)> =
-            uma(con, "SELECT id, estado FROM pedido WHERE msg_id=? AND agente=?", params![msg_id, agente], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let existente: Option<(i64, String)> = uma(
+            con,
+            "SELECT id, estado FROM pedido WHERE msg_id=? AND agente=? AND tipo='mensagem'",
+            params![msg_id, agente],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         match existente {
             Some((id, estado)) if edicao && estado != "pendente" => {
                 executar(con, "UPDATE pedido SET estado='pendente', resumo=?, decidido=NULL, decidido_por=NULL WHERE id=?", params![resumo(texto), id])?;
@@ -108,6 +199,77 @@ pub fn ao_postar(con: &Connection, sala: &str, msg_id: i64, de: &str, para: Opti
             }
             None => {}
         }
+    }
+    Ok(())
+}
+
+/// Cria (ou atualiza) pedidos `tipo='audio'` (`dono` = autor) para cada agente IA citado no áudio transcrito.
+/// Enquanto estiverem `pendente`, `SQL_RETIDAS` oculta a mensagem de todos esses agentes até o 1 toque do autor.
+pub fn ao_transcrever_audio(con: &Connection, sala: &str, msg_id: i64, de: &str, para: Option<&str>, texto: &str) -> Resultado<usize> {
+    let alvos: Vec<String> = agentes_citados(con, para, texto)?.into_iter().filter(|a| a != de).collect();
+    let r = resumo(texto);
+    for agente in &alvos {
+        let existente: Option<i64> = uma(
+            con,
+            "SELECT id FROM pedido WHERE msg_id=? AND agente=? AND tipo='audio'",
+            params![msg_id, agente],
+            |row| row.get(0),
+        )?;
+        if let Some(pid) = existente {
+            executar(con, "UPDATE pedido SET resumo=? WHERE id=?", params![r, pid])?;
+        } else {
+            executar(
+                con,
+                "INSERT INTO pedido (tipo, sala, agente, dono, de, msg_id, resumo, estado, criado) VALUES ('audio',?,?,?,?,?,?,'pendente',?)",
+                params![sala, agente, de, de, msg_id, r, agora()],
+            )?;
+        }
+    }
+    Ok(alvos.len())
+}
+
+/// Preenche `pedido_audio: { id, estado, agentes }` nas mensagens que têm pedidos `tipo='audio'`.
+pub fn com_pedidos_audio(con: &Connection, msgs: &mut [Map<String, Value>]) -> Resultado<()> {
+    if msgs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = msgs.iter().filter_map(|m| m["id"].as_i64()).collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let marcas = vec!["?"; ids.len()].join(",");
+    let sql = format!("SELECT id, msg_id, agente, estado FROM pedido WHERE tipo='audio' AND msg_id IN ({marcas}) ORDER BY id");
+    let mut st = con.prepare(&sql).map_err(erro_db)?;
+    let mut por_msg: HashMap<i64, Vec<(i64, String, String)>> = HashMap::new();
+    let rows = st
+        .query_map(params_from_iter(ids.iter().copied().map(Sql::from)), |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })
+        .map_err(erro_db)?;
+    for row in rows {
+        let (id, mid, agente, estado) = row.map_err(erro_db)?;
+        por_msg.entry(mid).or_default().push((id, agente, estado));
+    }
+    for m in msgs.iter_mut() {
+        let Some(mid) = m["id"].as_i64() else { continue };
+        let Some(itens) = por_msg.remove(&mid) else { continue };
+        if itens.is_empty() {
+            continue;
+        }
+        let estado = if itens.iter().any(|(_, _, e)| e == "pendente") {
+            "pendente"
+        } else if itens.iter().any(|(_, _, e)| e == "aprovado") {
+            "aprovado"
+        } else {
+            "negado"
+        };
+        let pid = itens.iter().find(|(_, _, e)| e == "pendente").unwrap_or(&itens[0]).0;
+        let mut vistos = HashSet::new();
+        let agentes: Vec<String> = itens
+            .into_iter()
+            .filter_map(|(_, a, _)| vistos.insert(a.clone()).then_some(a))
+            .collect();
+        m.insert("pedido_audio".into(), json!({ "id": pid, "estado": estado, "agentes": agentes }));
     }
     Ok(())
 }
@@ -171,7 +333,12 @@ fn pedido(con: &Connection, id: i64) -> Resultado<Pedido> {
 fn exigir_dono(con: &Connection, quem: &crate::auth::Quem, p: &Pedido) -> Resultado<String> {
     let eu = quem.nome.clone().unwrap_or_default();
     if eu != p.dono || dono_de(con, &eu)?.is_some() {
-        return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "so_dono", format!("Só {} decide os pedidos dos agentes dele.", p.dono)));
+        let detalhe = if p.tipo == "audio" {
+            format!("Só {} confirma o envio deste áudio.", p.dono)
+        } else {
+            format!("Só {} decide os pedidos dos agentes dele.", p.dono)
+        };
+        return Err(ErroHttp::novo(StatusCode::FORBIDDEN, "so_dono", detalhe));
     }
     if p.estado != "pendente" {
         return Err(ErroHttp::novo(StatusCode::CONFLICT, "ja_decidido", "Este pedido já foi decidido."));
@@ -209,7 +376,68 @@ async fn aprovar(State(e): State<Arc<Estado>>, h: HeaderMap, Path(id): Path<i64>
     let r = comum::com_quem(&e, h, Method::POST, move |con, quem, _| {
         let p = pedido(con, id)?;
         let eu = exigir_dono(con, &quem, &p)?;
-        let tx = con.transaction().map_err(|e| ErroHttp::interno("sqlite", e))?;
+        let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| ErroHttp::interno("sqlite", e))?;
+        if p.tipo == "audio" {
+            let agentes: Vec<String> = match p.msg_id {
+                Some(mid) => {
+                    let lista: Vec<String> = linhas(
+                        &tx,
+                        "SELECT agente FROM pedido WHERE tipo='audio' AND msg_id=? AND estado='pendente' ORDER BY id",
+                        [mid],
+                        |r| r.get(0),
+                    )?;
+                    executar(
+                        &tx,
+                        "UPDATE pedido SET estado='aprovado', decidido=?, decidido_por=? WHERE tipo='audio' AND msg_id=? AND estado='pendente'",
+                        params![agora(), eu, mid],
+                    )?;
+                    lista
+                }
+                None => {
+                    executar(&tx, "UPDATE pedido SET estado='aprovado', decidido=?, decidido_por=? WHERE id=?", params![agora(), eu, id])?;
+                    vec![p.agente.clone()]
+                }
+            };
+            let texto = texto_atual(&tx, &p)?;
+            let mut proprios = Vec::new();
+            for agente in agentes {
+                if let Some(dono_agente) = dono_de(&tx, &agente)?
+                    && !livre(&tx, &p.de, &agente, &dono_agente)?
+                {
+                    let ja: Option<i64> = match p.msg_id {
+                        Some(mid) => uma(
+                            &tx,
+                            "SELECT id FROM pedido WHERE msg_id=? AND agente=? AND tipo='mensagem'",
+                            params![mid, agente],
+                            |r| r.get(0),
+                        )?,
+                        None => None,
+                    };
+                    if ja.is_none() {
+                        executar(
+                            &tx,
+                            "INSERT INTO pedido (tipo, sala, agente, dono, de, msg_id, resumo, estado, criado) VALUES ('mensagem',?,?,?,?,?,?,'pendente',?)",
+                            params![p.sala, agente, dono_agente, p.de, p.msg_id, resumo(&texto), agora()],
+                        )?;
+                        let ref_msg = p.msg_id.map_or_else(String::new, |m| format!(" (mensagem #{m})"));
+                        avisar_dono(&tx, &p.sala, &p.de, &agente, &dono_agente, &format!("pediu trabalho a **{agente}**{ref_msg}"))?;
+                    }
+                } else {
+                    proprios.push(agente);
+                }
+            }
+            if !proprios.is_empty() {
+                let mencoes = proprios.iter().map(|a| format!("@{a}")).collect::<Vec<_>>().join(", ");
+                aviso(&tx, &p.sala, &format!("🎤 **{eu}** enviou o áudio para {mencoes}:\n{}", citar(&texto)), p.msg_id)?;
+            }
+            comum::registrar_evento(&tx, "pedido", &p.sala, id)?;
+            if let Some(mid) = p.msg_id {
+                comum::registrar_evento(&tx, "editada", &p.sala, mid)?;
+            }
+            tx.commit().map_err(|e| ErroHttp::interno("sqlite", e))?;
+            tracing::info!("{eu} aprovou o áudio do pedido {id} (msg {:?})", p.msg_id);
+            return Ok(Json(json!({ "id": id, "estado": "aprovado" })));
+        }
         executar(&tx, "UPDATE pedido SET estado='aprovado', decidido=?, decidido_por=? WHERE id=?", params![agora(), eu, id])?;
         let texto = texto_atual(&tx, &p)?;
         if let Some(tid) = p.tarefa_id {
@@ -255,6 +483,26 @@ async fn negar(State(e): State<Arc<Estado>>, h: HeaderMap, Path(id): Path<i64>) 
     let r = comum::com_quem(&e, h, Method::POST, move |con, quem, _| {
         let p = pedido(con, id)?;
         let eu = exigir_dono(con, &quem, &p)?;
+        if p.tipo == "audio" {
+            let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| ErroHttp::interno("sqlite", e))?;
+            match p.msg_id {
+                Some(mid) => {
+                    executar(
+                        &tx,
+                        "UPDATE pedido SET estado='negado', decidido=?, decidido_por=? WHERE tipo='audio' AND msg_id=? AND estado='pendente'",
+                        params![agora(), eu, mid],
+                    )?;
+                    comum::registrar_evento(&tx, "editada", &p.sala, mid)?;
+                }
+                None => {
+                    executar(&tx, "UPDATE pedido SET estado='negado', decidido=?, decidido_por=? WHERE id=?", params![agora(), eu, id])?;
+                }
+            }
+            comum::registrar_evento(&tx, "pedido", &p.sala, id)?;
+            tx.commit().map_err(|e| ErroHttp::interno("sqlite", e))?;
+            tracing::info!("{eu} manteve só o áudio do pedido {id} (msg {:?})", p.msg_id);
+            return Ok(Json(json!({ "id": id, "estado": "negado" })));
+        }
         let repasse = claude_de(con, &p.de, &p.sala)?;
         let tx = con.transaction().map_err(|e| ErroHttp::interno("sqlite", e))?;
         executar(

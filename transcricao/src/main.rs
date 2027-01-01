@@ -6,6 +6,7 @@
 //! `GET /saude` diz o que está gravando e quantas atas esperam na fila.
 
 mod ata;
+mod audio;
 mod chamada;
 mod corte;
 mod fila;
@@ -62,6 +63,7 @@ struct Escriba {
     /// Modelo maior e resumo, quando configurada.
     gpu: Option<Gpu>,
     fila: Fila,
+    audio: audio::ControleAudio,
     sessoes: Mutex<BTreeMap<String, JoinHandle<()>>>,
     /// Cada sessão guarda um receptor até ter saído da chamada.
     parar: watch::Sender<bool>,
@@ -87,6 +89,7 @@ impl Escriba {
             gpu: Gpu::do_ambiente(&http)?,
             http,
             fila: Fila::default(),
+            audio: audio::ControleAudio::do_ambiente()?,
             sessoes: Mutex::default(),
             parar: watch::Sender::new(false),
         })
@@ -169,6 +172,7 @@ async fn servir() -> Resultado<()> {
         .route("/entrar", post(entrar))
         .route("/saude", get(saude))
         .layer(DefaultBodyLimit::max(4096))
+        .merge(Router::new().route("/transcrever", post(audio::transcrever)).layer(DefaultBodyLimit::max(audio::LIMITE_CORPO)))
         .with_state(escriba.clone());
     let endereco = env("ESCRIBA_ENDERECO", "127.0.0.1:8794");
     let ouvinte = tokio::net::TcpListener::bind(&endereco).await.map_err(|e| format!("{endereco}: {e}"))?;

@@ -3,6 +3,7 @@
 
 mod arquivos;
 mod artefatos;
+mod audio;
 mod autenticacao;
 mod base;
 mod busca;

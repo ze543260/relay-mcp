@@ -7,6 +7,7 @@ mod acesso;
 mod agentes;
 mod arquivos;
 mod artefatos;
+mod audio;
 mod auth;
 mod busca;
 mod canais;
@@ -110,6 +111,8 @@ pub struct Estado {
     /// Onde o áudio é transcrito quando sai desta máquina (ex.: "Google Colab"). As pessoas são avisadas antes de ligar.
     pub transcricao_externa: Option<String>,
     http: reqwest::Client,
+    /// Cliente dedicado para `POST /transcrever` no escriba (transcrição pode levar até 2 min).
+    pub http_escriba: reqwest::Client,
 }
 
 /// `RELAY_API_INTERNA`, ou o primeiro endereço em que a API escuta (0.0.0.0 vira 127.0.0.1). Com só HTTPS, defina
@@ -157,6 +160,7 @@ impl Estado {
             escriba: Some(env("RELAY_ESCRIBA_URL", "").trim_end_matches('/').to_owned()).filter(|u| !u.is_empty()),
             transcricao_externa: Some(env("RELAY_TRANSCRICAO_EXTERNA", "").trim().to_owned()).filter(|onde| !onde.is_empty()),
             http: tls::cliente(Duration::from_secs(5)),
+            http_escriba: tls::cliente(Duration::from_secs(120)),
         })
     }
 
@@ -264,6 +268,7 @@ pub fn rotas(estado: Arc<Estado>) -> Router {
     let demoradas = mensagens::rotas().merge(reunioes::rota_de_espera()).merge(arquivos::rotas_de_conteudo());
     rapidas
         .merge(jira::rotas().layer(prazo(60)))
+        .merge(audio::rotas().layer(prazo(120)))
         .merge(mcp::rota(estado.clone()))
         .merge(demoradas)
         .fallback(estatico::servir)

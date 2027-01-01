@@ -95,6 +95,8 @@ O VAD (silero) é opcional; sem ele o Whisper alucina mais em trechos com ruído
 | `ESCRIBA_GPU_URL`, `ESCRIBA_GPU_TOKEN` | | a fila de GPU; sem a URL, só o `whisper-cli` |
 | `ESCRIBA_GPU_ESPERA_MIN` | `45` | quanto esperar pela GPU antes de usar o `whisper-cli` |
 | `ESCRIBA_GLOSSARIO` | | nomes e termos do time, separados por vírgula, para a GPU acertar a grafia |
+| `ESCRIBA_CONCORRENCIA`, `ESCRIBA_FILA_MAX` | `1`, `8` | concorrência (1–2) e limite da fila do `POST /transcrever` |
+| `ESCRIBA_AUDIO_MAX_S`, `ESCRIBA_FFMPEG` | `180`, `ffmpeg` | duração máxima (segundos) e binário de conversão do `POST /transcrever` |
 | `RUST_LOG` | `relay_escriba=info,livekit=warn,livekit_signaling=error` | acrescente `libwebrtc=warn` para ver o log do WebRTC (centenas de linhas por chamada) |
 | `TZ` | | fuso dos horários da ata |
 

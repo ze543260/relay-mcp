@@ -20,7 +20,7 @@ COPY src src
 RUN touch src/main.rs && cargo build --release --locked
 
 FROM debian:trixie-slim
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates libgomp1 libstdc++6 tzdata >/dev/null \
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates ffmpeg libgomp1 libstdc++6 tzdata >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=whisper /w/build/bin/whisper-cli /usr/local/bin/
 COPY --from=escriba /escriba/target/release/relay-escriba /usr/local/bin/
