@@ -20,6 +20,8 @@ services:
       RELAY_API_ENDERECO: 127.0.0.1:8791,100.112.90.56:8790
       # Links dos e-mails de convite e de senha.
       RELAY_URL_PUBLICA: https://relay.rzone.stream
+      # Canal privado (só quem for adicionado vê), liberado com o isolamento entre espaços no ar.
+      RELAY_CANAL_PRIVADO: "1"
       # Envio pelo OCI Email Delivery (a OCI bloqueia a porta 25 de saída da VM).
       SMTP_HOST: smtp.email.sa-vinhedo-1.oci.oraclecloud.com
       SMTP_PORTA: "587"
