@@ -10,6 +10,7 @@ mod artefatos;
 mod auth;
 mod busca;
 mod canais;
+mod acompanhar;
 mod chamadas;
 mod comum;
 mod contas;
@@ -201,6 +202,8 @@ fn contas_canais_e_chamadas(com_livekit: bool) -> Router<Arc<Estado>> {
             .route("/chamadas/{sala}", get(chamadas::ver))
             .route("/chamadas/{sala}/entrar", post(chamadas::entrar))
             .route("/chamadas/{sala}/transcricao", post(chamadas::transcricao))
+            .route("/chamadas/{sala}/acompanhar", post(acompanhar::acompanhar))
+            .route("/chamadas/{sala}/falas", get(acompanhar::ler_falas).post(acompanhar::receber_fala))
             .route("/chamadas/webhook", post(chamadas::webhook))
     } else {
         Router::new()

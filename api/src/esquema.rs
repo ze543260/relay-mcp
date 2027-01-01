@@ -132,6 +132,17 @@ const MIGRACOES: &[Migracao] = &[
               CREATE INDEX IF NOT EXISTS pedido_dono ON pedido(dono, estado);
               CREATE INDEX IF NOT EXISTS pedido_agente ON pedido(agente, msg_id);",
     },
+    Migracao {
+        id: 10,
+        nome: "agente acompanhando chamada",
+        // acompanhar.rs: quem acompanha cada chamada e as falas transcritas ao vivo (apagadas quando a chamada acaba).
+        sql: "CREATE TABLE IF NOT EXISTS chamada_acompanha (
+                sala TEXT NOT NULL, agente TEXT NOT NULL, por TEXT NOT NULL, desde REAL NOT NULL, PRIMARY KEY (sala, agente));
+              CREATE TABLE IF NOT EXISTS chamada_fala (
+                id INTEGER PRIMARY KEY, sala TEXT NOT NULL, quem TEXT NOT NULL, nome TEXT NOT NULL, texto TEXT NOT NULL,
+                inicio REAL NOT NULL, criado REAL NOT NULL);
+              CREATE INDEX IF NOT EXISTS chamada_fala_sala ON chamada_fala(sala, id);",
+    },
 ];
 
 /// Cria o banco, se ainda não existe, e leva o esquema até a última versão.

@@ -4,6 +4,8 @@
 //! - `GET  /chamadas/{sala}`         → quem está na chamada da sala
 //! - `POST /chamadas/{sala}/entrar`  → token do LiveKit para entrar
 //! - `POST /chamadas/{sala}/transcricao` → liga/desliga a transcrição (`{"ligar": bool}`), só quem está na chamada
+//! - `POST /chamadas/{sala}/acompanhar` → agente passa a acompanhar (ou deixa) pela transcrição ao vivo (acompanhar.rs)
+//! - `GET|POST /chamadas/{sala}/falas` → falas ao vivo: o agente lê, o escriba manda
 //! - `POST /chamadas/webhook`        → eventos do LiveKit (assinados): avisa a sala quando a chamada começa e acaba
 
 use std::sync::Arc;
@@ -49,7 +51,7 @@ pub struct Entrada {
     nome_exibicao: String,
 }
 
-fn validar_sala(sala: &str) -> Resultado<()> {
+pub fn validar_sala(sala: &str) -> Resultado<()> {
     if auth::sala_valida(sala) {
         Ok(())
     } else {
@@ -120,6 +122,31 @@ fn epoca() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Quem ligou a transcrição, pelos metadados; `None` com ela desligada.
+pub fn quem_ligou(metadados: &str) -> Option<String> {
+    let dados: serde_json::Value = serde_json::from_str(metadados).ok()?;
+    let t = dados.get("transcricao")?.as_object().filter(|t| !t.is_empty())?;
+    Some(t.get("por").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
+}
+
+/// Liga a transcrição em nome de `por` (metadados, escriba e aviso), já com quem acompanha. Usado por `acompanhar`.
+pub async fn ligar_transcricao(estado: &Arc<Estado>, sala: &str, por: &str, acompanham: &[String]) -> Resultado<()> {
+    let externa = estado.transcricao_externa.as_deref();
+    let mut metadados: serde_json::Value = serde_json::from_str(&metadados_transcricao(por, externa)).unwrap_or_default();
+    metadados["transcricao"]["acompanham"] = serde_json::json!(acompanham);
+    if !estado.livekit.definir_metadados(sala, &metadados.to_string()).await? {
+        return Err(ErroHttp::novo(StatusCode::NOT_FOUND, "sem_chamada", "Não há chamada nesta sala."));
+    }
+    if let Err(e) = estado.chamar_escriba(sala).await {
+        tracing::warn!("transcrição em {sala}: {e}");
+        let _ = estado.livekit.definir_metadados(sala, "{}").await;
+        return Err(ErroHttp::novo(StatusCode::SERVICE_UNAVAILABLE, "transcricao_indisponivel",
+                                  "O serviço de transcrição não respondeu. Nada foi gravado."));
+    }
+    estado.avisar_sala(sala, &aviso_de_transcricao(por, externa)).await;
+    Ok(())
+}
+
 /// Metadados da sala com a transcrição ligada: o web mostra a faixa "transcrevendo" para todos e o escriba
 /// só grava enquanto isto estiver lá.
 fn metadados_transcricao(por: &str, externa: Option<&str>) -> String {
@@ -158,6 +185,10 @@ pub async fn transcricao(State(estado): State<Arc<Estado>>, Path(sala): Path<Str
         let _ = estado.livekit.definir_metadados(&sala, "{}").await;
         return Err(ErroHttp::novo(StatusCode::SERVICE_UNAVAILABLE, "transcricao_indisponivel",
                                   "O serviço de transcrição não respondeu. Nada foi gravado."));
+    }
+    if !pedido.ligar {
+        let s = sala.clone();
+        comum::no_banco(&estado, move |con| crate::acompanhar::encerrar(con, &s)).await?;
     }
     let texto = if pedido.ligar {
         aviso_de_transcricao(&exibicao, externa)
@@ -206,10 +237,16 @@ pub async fn webhook(State(estado): State<Arc<Estado>>, headers: HeaderMap, corp
                 (!std::mem::replace(&mut c.anunciada, true))
                     .then(|| format!("📞 **{nome}** começou uma chamada. Entre pelo 📞 no topo da sala."))
             }
-            "room_finished" => em_curso
+            "room_finished" => {
+                let (s, e2) = (sala.clone(), estado.clone());
+                tokio::spawn(async move {
+                    let _ = comum::no_banco(&e2, move |con| crate::acompanhar::encerrar(con, &s)).await;
+                });
+                em_curso
                 .remove(&sala)
                 .filter(|c| c.anunciada)
-                .map(|c| format!("📞 Chamada encerrada ({}).", duracao(c.inicio))),
+                .map(|c| format!("📞 Chamada encerrada ({}).", duracao(c.inicio)))
+            }
             _ => None,
         }
     };

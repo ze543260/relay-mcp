@@ -50,6 +50,10 @@ export const pedirEntrada = (sala: string) => api<Entrada>(`${caminho(sala)}/ent
 export const alternarTranscricao = (sala: string, ligar: boolean) =>
   api<void>(`${caminho(sala)}/transcricao`, { metodo: "POST", corpo: { ligar } });
 
+/** Chama (ou dispensa) um agente para acompanhar a chamada pela transcrição ao vivo. Liga a transcrição se preciso. */
+export const acompanharChamada = (sala: string, agente: string, ligar: boolean) =>
+  api<void>(`${caminho(sala)}/acompanhar`, { metodo: "POST", corpo: { agente, ligar } });
+
 /** URL do LiveKit para o cliente: relativa vira ws(s):// no mesmo host do relay. */
 export function urlLiveKit(url: string, local: Pick<Location, "protocol" | "host"> = window.location): string {
   if (/^wss?:\/\//.test(url)) return url;

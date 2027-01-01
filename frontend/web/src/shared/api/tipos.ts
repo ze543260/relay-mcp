@@ -49,6 +49,8 @@ export interface Agente {
   online: boolean;
   tipo: "ia" | "humano";
   tem_token: boolean;
+  /** De quem é o agente de IA (servidor novo). */
+  dono?: string | null;
   /** Versão da foto de perfil; null = só iniciais. */
   foto?: number | null;
   /** Status estilo Discord/Teams (servidor novo). */

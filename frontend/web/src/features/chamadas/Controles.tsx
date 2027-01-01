@@ -17,6 +17,7 @@ import {
 import { modoTela } from "./telaNoCelular";
 import { TelaPeloApp } from "./TelaPeloApp";
 import { textosChamada as t } from "./textos";
+import { BotaoAgente } from "./Agente";
 import { BotaoTranscricao } from "./Transcricao";
 
 const TOM = {
@@ -182,6 +183,7 @@ export function Controles({ ch, sala, novas, abrirConversa }: { ch: EstadoChamad
           </span>
         )}
         <span className="hidden md:flex"><BotaoTranscricao /></span>
+        <span className="hidden md:flex"><BotaoAgente /></span>
         <button type="button" onClick={abrirConversa} className={cn(classeControle("normal"), "relative md:hidden")} aria-label={novas > 0 ? t.conversaNovas(novas) : t.conversa}>
           <MessageSquareIcon aria-hidden /><span aria-hidden>{t.curtos.conversa}</span>
           {novas > 0 && <span aria-hidden className="absolute top-1.5 right-[calc(50%-1.1rem)] size-2.5 rounded-full bg-primary" />}

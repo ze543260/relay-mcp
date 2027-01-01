@@ -2,6 +2,9 @@
 //!
 //! Quem manda são os metadados da sala, que o servidor do relay muda quando alguém liga ou desliga a transcrição: sem a
 //! marca, nada é gravado.
+//!
+//! Com agente acompanhando (`transcricao.acompanham` nos metadados), cada fala também é transcrita assim que fecha e vai
+//! para `POST /chamadas/{sala}/falas` no relay, onde o agente a lê. A ata do fim sai do mesmo jeito.
 
 use std::collections::HashMap;
 use std::fs;
@@ -10,14 +13,15 @@ use std::path::{Path, PathBuf};
 use livekit::prelude::*;
 use livekit::webrtc::audio_stream::native::{NativeAudioStream, NativeAudioStreamOptions};
 use livekit_api::access_token::{AccessToken, VideoGrants};
-use serde_json::Value;
-use tokio::sync::mpsc::UnboundedReceiver;
+use serde_json::{json, Value};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 use tokio_stream::{StreamExt, StreamMap};
 use tracing::{error, info};
 
 use crate::ata::{Faixa, Registro};
 use crate::corte::{Cortador, Trecho, TAXA};
+use crate::whisper::limpar;
 use crate::{agora, caractere_simples, Escriba, Resultado};
 
 /// Como o escriba entra na chamada; para as pessoas ele aparece como "Transcrição".
@@ -64,8 +68,12 @@ async fn gravar(
     info!("{sala}: gravando (ligada por {ligada_por})");
     let registro = Registro { sala: sala.to_owned(), inicio, fim: None, ligada_por, faixas: Vec::new() };
     let mut gravacao = Gravacao::nova(&escriba.dados, registro)?;
+    let (ao_vivo, falas) = mpsc::unbounded_channel();
+    gravacao.ao_vivo = acompanhada(&chamada.metadata()).then(|| ao_vivo.clone());
+    let (fim, acabou) = watch::channel(false);
     let mut audios = StreamMap::new();
     ouvir_todos(chamada);
+    let gravar = async {
     let motivo = loop {
         tokio::select! {
             // Nesta ordem: desligada a transcrição, o áudio que ainda não foi lido fica de fora.
@@ -87,6 +95,9 @@ async fn gravar(
                     }
                     // Quando a conexão é refeita do zero, o que foi pedido no meio do caminho se perdeu com a antiga.
                     Some(RoomEvent::Reconnected) => ouvir_todos(chamada),
+                    Some(RoomEvent::RoomMetadataChanged { metadata, .. }) => {
+                        gravacao.ao_vivo = acompanhada(&metadata).then(|| ao_vivo.clone());
+                    }
                     Some(RoomEvent::Disconnected { .. }) | None => break "a chamada acabou",
                     Some(_) => {}
                 }
@@ -98,8 +109,45 @@ async fn gravar(
         }
     };
     info!("{sala}: {motivo}");
+    let _ = fim.send(true);
+    gravacao.ao_vivo = None;
     escriba.fila.acrescentar(gravacao.encerrar());
+    };
+    tokio::join!(gravar, narrar(escriba, sala, falas, acabou));
     Ok(())
+}
+
+/// Algum agente acompanha a chamada: as falas saem ao vivo.
+fn acompanhada(metadados: &str) -> bool {
+    serde_json::from_str::<Value>(metadados)
+        .ok()
+        .and_then(|d| d.pointer("/transcricao/acompanham").and_then(Value::as_array).map(|a| !a.is_empty()))
+        .unwrap_or(false)
+}
+
+/// Transcreve cada fala fechada, uma de cada vez, e manda ao relay. Para quando a gravação acaba: o que ficou na fila
+/// entra só na ata.
+async fn narrar(escriba: &Escriba, sala: &str, mut falas: UnboundedReceiver<(Faixa, PathBuf)>, mut acabou: watch::Receiver<bool>) {
+    let rota = format!("/chamadas/{sala}/falas");
+    loop {
+        let (faixa, wav) = tokio::select! {
+            biased;
+            _ = acabou.wait_for(|a| *a) => return,
+            fala = falas.recv() => match fala { Some(f) => f, None => return },
+        };
+        let texto = match escriba.motor.transcrever(std::slice::from_ref(&wav)).await {
+            Ok(t) => t.segmentos.into_iter().flatten().map(|s| s.texto).collect::<Vec<_>>().join(" "),
+            Err(e) => {
+                error!("{sala}: fala ao vivo não transcrita: {e}");
+                continue;
+            }
+        };
+        let Some(texto) = limpar(&texto) else { continue };
+        let corpo = json!({ "quem": faixa.identidade, "nome": faixa.nome, "texto": texto, "inicio": faixa.inicio });
+        if let Err(e) = escriba.postar(&rota, corpo).await {
+            error!("{sala}: fala ao vivo não chegou ao relay: {e}");
+        }
+    }
 }
 
 fn ouvir_todos(chamada: &Room) {
@@ -148,6 +196,8 @@ struct Gravacao {
     microfones: HashMap<TrackSid, Microfone>,
     /// Quantos microfones já abriram, para os arquivos de um não tomarem o nome dos de outro.
     abertos: usize,
+    /// Com agente acompanhando: cada trecho gravado vai para `narrar`.
+    ao_vivo: Option<UnboundedSender<(Faixa, PathBuf)>>,
 }
 
 impl Gravacao {
@@ -156,7 +206,7 @@ impl Gravacao {
         let pasta = dados.join(format!("{sala}-{}-{:06x}", inicio.floor(), (inicio.fract() * 1e6) as u32));
         fs::create_dir(&pasta)?;
         registro.gravar(&pasta)?;
-        Ok(Self { pasta, registro, microfones: HashMap::new(), abertos: 0 })
+        Ok(Self { pasta, registro, microfones: HashMap::new(), abertos: 0, ao_vivo: None })
     }
 
     fn abrir(&mut self, sid: TrackSid, pessoa: &RemoteParticipant, limiar: f64) {
@@ -186,6 +236,9 @@ impl Gravacao {
         if let Err(e) = trecho.gravar(&self.pasta.join(&faixa.arquivo)) {
             error!("{}: um trecho se perdeu: {e}", self.registro.sala);
             return;
+        }
+        if let Some(ao_vivo) = &self.ao_vivo {
+            let _ = ao_vivo.send((faixa.clone(), self.pasta.join(&faixa.arquivo)));
         }
         self.registro.faixas.push(faixa);
         self.salvar();
