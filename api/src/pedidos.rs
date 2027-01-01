@@ -237,9 +237,11 @@ fn claude_de(con: &Connection, de: &str, sala: &str) -> Resultado<Option<String>
     }
     let candidatos: Vec<String> = linhas(
         con,
-        "SELECT nome FROM agente WHERE dono=? AND tipo='ia' AND revogado IS NULL AND nome<>?
-          ORDER BY (nome LIKE 'claude%') DESC, (via_oauth IS NULL) DESC, criado",
-        params![de, de],
+        // Agente antigo, criado antes do campo dono, só se acha pelo nome (`claude-julio` é do julio).
+        "SELECT nome FROM agente WHERE tipo='ia' AND revogado IS NULL AND nome<>?1
+            AND (dono=?1 OR ((dono IS NULL OR dono='') AND nome LIKE '%-' || ?1))
+          ORDER BY (dono=?1) DESC, (nome LIKE 'claude%') DESC, (via_oauth IS NULL) DESC, criado",
+        params![de],
         |r| r.get(0),
     )?;
     for c in candidatos {
